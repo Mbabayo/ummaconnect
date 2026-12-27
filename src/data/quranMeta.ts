@@ -189,7 +189,7 @@ export interface TafsirSourceNotice {
 }
 
 export const HAUSA_QURAN_PDF_PATH =
-  '/assets/aistudio/ha_translation_of_the_Meaning_of_the_Holy_Quran_in_Hausa_3d77393f.pdf';
+  './assets/aistudio/ha_translation_of_the_Meaning_of_the_Holy_Quran_in_Hausa_3d77393f.pdf';
 
 export const HAUSA_QURAN_EXTERNAL_URL = 'https://hausaquran.net/app/sura';
 

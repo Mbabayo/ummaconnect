@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import crypto from 'crypto';
 import express from 'express';
+import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI } from '@google/genai';
@@ -809,7 +810,10 @@ registerPaystackWebhookRoutes(app);
 async function startServer() {
   const port = Number(process.env.PORT) || 3000;
 
-  if (process.env.NODE_ENV !== 'production') {
+  const isBuiltServer = path.basename(__dirname) === 'dist';
+  const isProd = process.env.NODE_ENV === 'production' || isBuiltServer;
+
+  if (!isProd) {
     process.env.DISABLE_HMR = 'true';
     // Prevent Vite 8's dev client from opening a failing ws://...:24678 HMR socket
     // in proxied environments where HMR is intentionally disabled, while preserving CSS injection.
@@ -863,12 +867,43 @@ export class ErrorOverlay extends HTMLElement {}
     });
     app.use(vite.middlewares);
   } else {
-    const distPath = path.resolve(__dirname, '../dist');
-    const altDist = path.resolve(__dirname);
-    const staticRoot = altDist.endsWith('dist') ? altDist : distPath;
-    app.use(express.static(staticRoot));
+    const staticRoot = isBuiltServer ? __dirname : path.resolve(__dirname, 'dist');
+    const indexHtmlPath = path.join(staticRoot, 'index.html');
+
+    app.use(
+      '/assets',
+      express.static(path.join(staticRoot, 'assets'), {
+        maxAge: '1y',
+        immutable: true,
+        fallthrough: true,
+      })
+    );
+    app.use('/assets', (_req, res) => {
+      res.status(404).type('text/plain').send('Asset not found');
+    });
+
+    app.use(
+      express.static(staticRoot, {
+        index: false,
+        setHeaders(res, filePath) {
+          if (filePath.endsWith('index.html')) {
+            res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+          }
+        },
+      })
+    );
+
+    app.use('/api', (_req, res) => {
+      res.status(404).json({ error: 'API route not found' });
+    });
+
     app.get('*', (_req, res) => {
-      res.sendFile(path.join(staticRoot, 'index.html'));
+      if (!fs.existsSync(indexHtmlPath)) {
+        res.status(500).type('text/plain').send('Production build missing index.html. Run npm run build.');
+        return;
+      }
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+      res.sendFile(indexHtmlPath);
     });
   }
 
