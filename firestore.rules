@@ -1,0 +1,2272 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net — default deny all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isUsernameAccount() {
+      return isSignedIn()
+        && request.auth.token.email is string
+        && request.auth.token.email.matches('^[a-z0-9._\\-]{3,24}@users\\.ummahconnect\\.app$');
+    }
+
+    function isActiveMember() {
+      return isVerified() || isUsernameAccount();
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isVerified() && (
+        request.auth.token.email in ['abuahmadpos@gmail.com', 'mbabayos@gmail.com'] ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isApprovedTeacher() {
+      return isAdmin() || (
+        isVerified() &&
+        exists(/databases/$(database)/documents/teacherApplications/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/teacherApplications/$(request.auth.uid)).data.status == 'approved'
+      );
+    }
+
+    function isSessionHost(sessionId) {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/liveSessions/$(sessionId)) &&
+        get(/databases/$(database)/documents/liveSessions/$(sessionId)).data.hostUid == request.auth.uid;
+    }
+
+    function isOptString(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isOptBoundedList(data, key, maxSize) {
+      return !(key in data) || (
+        data[key] is list &&
+        data[key].size() <= maxSize &&
+        (data[key].size() == 0 || data[key][0] is string)
+      );
+    }
+
+    // Entity validation helpers (Anti-Update-Gap)
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'language', 'themeId', 'role', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'uid', 'displayName', 'email', 'photoURL', 'language', 'themeId',
+          'calculationMethod', 'madhhab', 'arabicFontSize', 'translationFontSize',
+          'selectedState', 'selectedLga', 'selectedTown', 'role',
+          'favouriteReciters', 'favouriteModules', 'createdAt', 'updatedAt'
+        ])
+        && data.uid is string && data.uid == userId && data.uid.size() <= 128
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100
+        && isOptString(data, 'email', 200)
+        && isOptString(data, 'photoURL', 500)
+        && data.language in ['en', 'ha', 'ar']
+        && data.themeId is string && data.themeId.size() >= 1 && data.themeId.size() <= 40
+        && isOptString(data, 'calculationMethod', 40)
+        && (!('madhhab' in data) || data.madhhab in ['standard', 'hanafi', 'maliki', 'shafii', 'hanbali'])
+        && (!('arabicFontSize' in data) || (data.arabicFontSize is int && data.arabicFontSize >= 18 && data.arabicFontSize <= 54))
+        && (!('translationFontSize' in data) || (data.translationFontSize is int && data.translationFontSize >= 12 && data.translationFontSize <= 28))
+        && isOptString(data, 'selectedState', 60)
+        && isOptString(data, 'selectedLga', 80)
+        && isOptString(data, 'selectedTown', 80)
+        && data.role in ['user', 'admin']
+        && isOptBoundedList(data, 'favouriteReciters', 20)
+        && isOptBoundedList(data, 'favouriteModules', 24)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidBookmark(data) {
+      return data.keys().hasAll(['surahNumber', 'ayahNumber', 'surahName', 'arabicText', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'surahNumber', 'ayahNumber', 'surahName', 'arabicText',
+          'englishText', 'hausaText', 'note', 'createdAt', 'updatedAt'
+        ])
+        && data.surahNumber is int && data.surahNumber >= 1 && data.surahNumber <= 114
+        && data.ayahNumber is int && data.ayahNumber >= 1 && data.ayahNumber <= 286
+        && data.surahName is string && data.surahName.size() >= 1 && data.surahName.size() <= 100
+        && data.arabicText is string && data.arabicText.size() >= 1 && data.arabicText.size() <= 2500
+        && isOptString(data, 'englishText', 2500)
+        && isOptString(data, 'hausaText', 2500)
+        && isOptString(data, 'note', 1000)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSavedBook(data) {
+      return data.keys().hasAll(['bookId', 'title', 'author', 'category', 'language', 'lastPage', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['bookId', 'title', 'author', 'category', 'language', 'lastPage', 'createdAt', 'updatedAt'])
+        && isValidId(data.bookId)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && data.author is string && data.author.size() >= 1 && data.author.size() <= 150
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 80
+        && data.language is string && data.language.size() >= 1 && data.language.size() <= 20
+        && data.lastPage is int && data.lastPage >= 0 && data.lastPage <= 5000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCalculation(data) {
+      return data.keys().hasAll(['type', 'title', 'currency', 'totalValue', 'resultSummary', 'payload', 'createdAt'])
+        && data.keys().hasOnly(['type', 'title', 'currency', 'totalValue', 'resultSummary', 'payload', 'createdAt'])
+        && data.type in ['inheritance', 'zakat']
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && data.currency is string && data.currency.size() >= 1 && data.currency.size() <= 10
+        && data.totalValue is number && data.totalValue >= 0
+        && data.resultSummary is string && data.resultSummary.size() <= 1000
+        && data.payload is map && data.payload.size() <= 40
+        && data.createdAt is timestamp;
+    }
+
+    function isValidAiHistory(data) {
+      return data.keys().hasAll(['question', 'language', 'ruling', 'conclusion', 'createdAt'])
+        && data.keys().hasOnly([
+          'question', 'language', 'ruling', 'quranEvidence', 'hadithEvidence',
+          'ijma', 'scholarlyOpinions', 'conclusion', 'createdAt'
+        ])
+        && data.question is string && data.question.size() >= 1 && data.question.size() <= 1000
+        && data.language in ['en', 'ha', 'ar']
+        && data.ruling is string && data.ruling.size() >= 1 && data.ruling.size() <= 4000
+        && isOptString(data, 'quranEvidence', 2000)
+        && isOptString(data, 'hadithEvidence', 2000)
+        && isOptString(data, 'ijma', 1500)
+        && isOptString(data, 'scholarlyOpinions', 2000)
+        && data.conclusion is string && data.conclusion.size() <= 1500
+        && data.createdAt is timestamp;
+    }
+
+    function isValidRecitationSession(data) {
+      return data.keys().hasAll(['surahNumber', 'ayahNumber', 'surahName', 'score', 'errorsCount', 'mode', 'createdAt'])
+        && data.keys().hasOnly(['surahNumber', 'ayahNumber', 'surahName', 'score', 'errorsCount', 'mode', 'createdAt'])
+        && data.surahNumber is int && data.surahNumber >= 1 && data.surahNumber <= 114
+        && data.ayahNumber is int && data.ayahNumber >= 1 && data.ayahNumber <= 286
+        && data.surahName is string && data.surahName.size() >= 1 && data.surahName.size() <= 100
+        && data.score is number && data.score >= 0 && data.score <= 100
+        && data.errorsCount is int && data.errorsCount >= 0 && data.errorsCount <= 500
+        && data.mode is string && data.mode.size() >= 1 && data.mode.size() <= 40
+        && data.createdAt is timestamp;
+    }
+
+    function isValidFastingLog(data, dateKey) {
+      return data.keys().hasAll(['dateKey', 'type', 'status', 'updatedAt'])
+        && data.keys().hasOnly(['dateKey', 'type', 'status', 'notes', 'updatedAt'])
+        && data.dateKey is string && data.dateKey == dateKey && data.dateKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.type in ['ramadan', 'shawwal', 'arafah', 'ashura', 'voluntary']
+        && data.status in ['completed', 'missed', 'planned']
+        && isOptString(data, 'notes', 300)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidReminder(data) {
+      return data.keys().hasAll(['category', 'label', 'time', 'enabled', 'updatedAt'])
+        && data.keys().hasOnly(['category', 'label', 'time', 'enabled', 'updatedAt'])
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 60
+        && data.label is string && data.label.size() >= 1 && data.label.size() <= 100
+        && data.time is string && data.time.size() >= 4 && data.time.size() <= 10
+        && data.enabled is bool
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDailyContent(data) {
+      return data.keys().hasAll(['dateKey', 'type', 'title', 'arabicText', 'englishText', 'reference', 'updatedAt'])
+        && data.keys().hasOnly([
+          'dateKey', 'type', 'title', 'arabicText', 'englishText', 'hausaText',
+          'reference', 'explanation', 'grading', 'updatedAt'
+        ])
+        && data.dateKey is string && data.dateKey.size() <= 20
+        && data.type in ['quran', 'hadith']
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && data.arabicText is string && data.arabicText.size() >= 1 && data.arabicText.size() <= 2500
+        && data.englishText is string && data.englishText.size() >= 1 && data.englishText.size() <= 2500
+        && isOptString(data, 'hausaText', 2500)
+        && data.reference is string && data.reference.size() >= 1 && data.reference.size() <= 160
+        && isOptString(data, 'explanation', 2000)
+        && isOptString(data, 'grading', 100)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAnnouncement(data) {
+      return data.keys().hasAll(['title', 'body', 'language', 'priority', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['title', 'body', 'language', 'priority', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && data.body is string && data.body.size() >= 1 && data.body.size() <= 2000
+        && data.language in ['en', 'ha', 'ar', 'all']
+        && data.priority in ['normal', 'important']
+        && data.createdBy is string && data.createdBy.size() <= 128
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidLibraryEntry(data) {
+      return data.keys().hasAll(['title', 'author', 'category', 'language', 'summary', 'license', 'updatedAt'])
+        && data.keys().hasOnly(['title', 'author', 'category', 'language', 'summary', 'license', 'attribution', 'updatedAt'])
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && data.author is string && data.author.size() >= 1 && data.author.size() <= 150
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 80
+        && data.language is string && data.language.size() >= 1 && data.language.size() <= 40
+        && data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 1500
+        && data.license is string && data.license.size() >= 1 && data.license.size() <= 120
+        && isOptString(data, 'attribution', 300)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFlaggedAnswer(data) {
+      return data.keys().hasAll(['reporterUid', 'question', 'reason', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['reporterUid', 'question', 'answerExcerpt', 'reason', 'status', 'createdAt', 'updatedAt'])
+        && isValidId(data.reporterUid)
+        && data.question is string && data.question.size() >= 1 && data.question.size() <= 1000
+        && isOptString(data, 'answerExcerpt', 1500)
+        && data.reason is string && data.reason.size() >= 1 && data.reason.size() <= 500
+        && data.status in ['pending', 'reviewed', 'resolved']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll(['actorUid', 'action', 'target', 'createdAt'])
+        && data.keys().hasOnly(['actorUid', 'action', 'target', 'details', 'createdAt'])
+        && data.actorUid is string && data.actorUid == request.auth.uid && data.actorUid.size() <= 128
+        && data.action is string && data.action.size() >= 1 && data.action.size() <= 100
+        && data.target is string && data.target.size() >= 1 && data.target.size() <= 200
+        && isOptString(data, 'details', 1000)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidHifzProgress(data) {
+      return data.keys().hasAll(['surahNumber', 'surahName', 'status', 'memorisedAyahs', 'totalAyahs', 'revisionCount', 'confidence', 'updatedAt'])
+        && data.keys().hasOnly([
+          'surahNumber', 'surahName', 'status', 'memorisedAyahs', 'totalAyahs',
+          'revisionCount', 'lastRevisedAt', 'nextReviewDate', 'confidence', 'notes', 'updatedAt'
+        ])
+        && data.surahNumber is int && data.surahNumber >= 1 && data.surahNumber <= 114
+        && data.surahName is string && data.surahName.size() >= 1 && data.surahName.size() <= 100
+        && data.status in ['not_started', 'learning', 'memorised']
+        && data.memorisedAyahs is int && data.memorisedAyahs >= 0 && data.memorisedAyahs <= 286
+        && data.totalAyahs is int && data.totalAyahs >= 1 && data.totalAyahs <= 286
+        && data.memorisedAyahs <= data.totalAyahs
+        && data.revisionCount is int && data.revisionCount >= 0 && data.revisionCount <= 10000
+        && isOptString(data, 'lastRevisedAt', 40)
+        && isOptString(data, 'nextReviewDate', 20)
+        && data.confidence is int && data.confidence >= 1 && data.confidence <= 5
+        && isOptString(data, 'notes', 500)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTeacherBooking(data) {
+      return data.keys().hasAll(['teacherId', 'teacherName', 'surahNumber', 'topic', 'preferredSlot', 'language', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'teacherId', 'teacherName', 'surahNumber', 'topic', 'preferredSlot',
+          'language', 'status', 'notes', 'feedback', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.teacherId) && data.teacherId.size() <= 64
+        && data.teacherName is string && data.teacherName.size() >= 1 && data.teacherName.size() <= 120
+        && data.surahNumber is int && data.surahNumber >= 1 && data.surahNumber <= 114
+        && data.topic is string && data.topic.size() >= 1 && data.topic.size() <= 120
+        && data.preferredSlot is string && data.preferredSlot.size() >= 1 && data.preferredSlot.size() <= 80
+        && data.language in ['en', 'ha', 'ar']
+        && data.status in ['requested', 'confirmed', 'completed', 'cancelled']
+        && isOptString(data, 'notes', 500)
+        && isOptString(data, 'feedback', 1000)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCourseProgress(data, courseId) {
+      return data.keys().hasAll(['courseId', 'completedLessonIds', 'updatedAt'])
+        && data.keys().hasOnly(['courseId', 'completedLessonIds', 'quizScore', 'updatedAt'])
+        && isValidId(data.courseId) && data.courseId == courseId && data.courseId.size() <= 64
+        && data.completedLessonIds is list && data.completedLessonIds.size() <= 30
+        && (data.completedLessonIds.size() == 0 || data.completedLessonIds[0] is string)
+        && (!('quizScore' in data) || (data.quizScore is number && data.quizScore >= 0 && data.quizScore <= 100))
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFamilyActivity(data) {
+      return data.keys().hasAll(['category', 'title', 'completed', 'updatedAt'])
+        && data.keys().hasOnly(['category', 'title', 'completed', 'notes', 'updatedAt'])
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 60
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && data.completed is bool
+        && isOptString(data, 'notes', 400)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTeacherApplication(data, applicantUid) {
+      return data.keys().hasAll(['uid', 'fullName', 'specialty', 'qualifications', 'stateCity', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'uid', 'fullName', 'email', 'specialty', 'languages',
+          'qualifications', 'stateCity', 'status', 'reviewNote', 'createdAt', 'updatedAt'
+        ])
+        && data.uid is string && data.uid == applicantUid && data.uid.size() <= 128
+        && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 100
+        && isOptString(data, 'email', 200)
+        && data.specialty is string && data.specialty.size() >= 1 && data.specialty.size() <= 120
+        && isOptBoundedList(data, 'languages', 5)
+        && data.qualifications is string && data.qualifications.size() >= 1 && data.qualifications.size() <= 1000
+        && data.stateCity is string && data.stateCity.size() >= 1 && data.stateCity.size() <= 100
+        && data.status in ['pending', 'approved', 'rejected']
+        && isOptString(data, 'reviewNote', 500)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidLiveSession(data) {
+      return data.keys().hasAll(['hostUid', 'hostName', 'title', 'surahNumber', 'mode', 'status', 'language', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['hostUid', 'hostName', 'title', 'surahNumber', 'ayahNumber', 'activeWordIndex', 'mode', 'status', 'language', 'createdAt', 'updatedAt'])
+        && isValidId(data.hostUid)
+        && data.hostName is string && data.hostName.size() >= 1 && data.hostName.size() <= 100
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 140
+        && data.surahNumber is int && data.surahNumber >= 1 && data.surahNumber <= 114
+        && (!('ayahNumber' in data) || (data.ayahNumber is int && data.ayahNumber >= 1 && data.ayahNumber <= 286))
+        && (!('activeWordIndex' in data) || (data.activeWordIndex is int && data.activeWordIndex >= -1 && data.activeWordIndex <= 200))
+        && data.mode in ['video', 'audio']
+        && data.status in ['live', 'ended']
+        && data.language in ['en', 'ha', 'ar']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidLiveViewer(data, viewerId) {
+      return data.keys().hasAll(['viewerUid', 'viewerName', 'status', 'updatedAt'])
+        && data.keys().hasOnly(['viewerUid', 'viewerName', 'offer', 'answer', 'hostCandidates', 'viewerCandidates', 'requestedSurah', 'requestedAyah', 'status', 'updatedAt'])
+        && data.viewerUid is string && data.viewerUid == viewerId && data.viewerUid.size() <= 128
+        && data.viewerName is string && data.viewerName.size() >= 1 && data.viewerName.size() <= 100
+        && isOptString(data, 'offer', 16000)
+        && isOptString(data, 'answer', 16000)
+        && isOptBoundedList(data, 'hostCandidates', 60)
+        && isOptBoundedList(data, 'viewerCandidates', 60)
+        && (!('requestedSurah' in data) || (data.requestedSurah is int && data.requestedSurah >= 1 && data.requestedSurah <= 114))
+        && (!('requestedAyah' in data) || (data.requestedAyah is int && data.requestedAyah >= 1 && data.requestedAyah <= 286))
+        && data.status in ['joining', 'connected', 'left']
+        && data.updatedAt is timestamp;
+    }
+
+    // Connectivity probe
+    match /test/connection {
+      allow get: if true;
+    }
+
+    // Admin membership documents
+    match /admins/{adminId} {
+      allow get: if isValidId(adminId) && (isOwner(adminId) || isAdmin());
+      allow list: if isAdmin();
+      allow write: if false;
+    }
+
+    // Private user profiles (PII-isolated)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isActiveMember() && isValidId(userId) && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (incoming().role == 'user' || isAdmin());
+      allow update: if isActiveMember() && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == existing().createdAt
+        && incoming().uid == existing().uid
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (isOwner(userId)
+            && incoming().role == existing().role
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'email', 'photoURL', 'language', 'themeId',
+              'calculationMethod', 'madhhab', 'arabicFontSize', 'translationFontSize',
+              'selectedState', 'selectedLga', 'selectedTown',
+              'favouriteReciters', 'favouriteModules', 'updatedAt'
+            ]))
+        );
+      allow delete: if isAdmin();
+
+      // User bookmarks
+      match /bookmarks/{bookmarkId} {
+        allow get: if isValidId(userId) && isValidId(bookmarkId) && (isOwner(userId) || isAdmin());
+        allow list: if isOwner(userId) || isAdmin();
+        allow create: if isActiveMember() && isValidId(userId) && isValidId(bookmarkId) && isOwner(userId)
+          && isValidBookmark(incoming())
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isActiveMember() && isValidId(userId) && isValidId(bookmarkId)
+          && isValidBookmark(incoming())
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly(['note', 'updatedAt']) || isAdmin());
+        allow delete: if isValidId(userId) && isValidId(bookmarkId) && (isOwner(userId) || isAdmin());
+      }
+
+      // User saved books
+      match /savedBooks/{bookId} {
+        allow get: if isValidId(userId) && isValidId(bookId) && (isOwner(userId) || isAdmin());
+        allow list: if isOwner(userId) || isAdmin();
+        allow create: if isVerified() && isValidId(userId) && isValidId(bookId) && isOwner(userId)
+          && isValidSavedBook(incoming())
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerified() && isValidId(userId) && isValidId(bookId)
+          && isValidSavedBook(incoming())
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly(['lastPage', 'updatedAt']) || isAdmin());
+        allow delete: if isValidId(userId) && isValidId(bookId) && (isOwner(userId) || isAdmin());
+      }
+
+      // Saved Inheritance & Zakat calculations
+      match /calculations/{calcId} {
+        allow get: if isValidId(userId) && isValidId(calcId) && (isOwner(userId) || isAdmin());
+        allow list: if isOwner(userId) || isAdmin();
+        allow create: if isVerified() && isValidId(userId) && isValidId(calcId) && isOwner(userId)
+          && isValidCalculation(incoming())
+          && incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isValidId(userId) && isValidId(calcId) && (isOwner(userId) || isAdmin());
+      }
+
+      // Saved Ask the Ummah AI Q&A history
+      match /aiHistory/{entryId} {
+        allow get: if isValidId(userId) && isValidId(entryId) && (isOwner(userId) || isAdmin());
+        allow list: if isOwner(userId) || isAdmin();
+        allow create: if isVerified() && isValidId(userId) && isValidId(entryId) && isOwner(userId)
+          && isValidAiHistory(incoming())
+          && incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isValidId(userId) && isValidId(entryId) && (isOwner(userId) || isAdmin());
+      }
+
+      // Recitation sessions
+      match /recitationSessions/{sessionId} {
+        allow get: if isValidId(userId) && isValidId(sessionId) && (isOwner(userId) || isAdmin());
+        allow list: if isOwner(userId) || isAdmin();
+        allow create: if isVerified() && isValidId(userId) && isValidId(sessionId) && isOwner(userId)
+          && isValidRecitationSession(incoming())
+          && incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isValidId(userId) && isValidId(sessionId) && (isOwner(userId) || isAdmin());
+      }
+
+      // Fasting logs
+      match /fastingLogs/{dateKey} {
+        allow get: if isValidId(userId) && isValidId(dateKey) && (isOwner(userId) || isAdmin());
+        allow list: if isOwner(userId) || isAdmin();
+        allow create: if isVerified() && isValidId(userId) && isValidId(dateKey) && isOwner(userId)
+          && isValidFastingLog(incoming(), dateKey)
+          && incoming().updatedAt == request.time;
+        allow update: if isVerified() && isValidId(userId) && isValidId(dateKey)
+          && isValidFastingLog(incoming(), dateKey)
+          && incoming().updatedAt == request.time
+          && (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly(['type', 'status', 'notes', 'updatedAt']) || isAdmin());
+        allow delete: if isValidId(userId) && isValidId(dateKey) && (isOwner(userId) || isAdmin());
+      }
+
+      // Reminders
+      match /reminders/{reminderId} {
+        allow get: if isValidId(userId) && isValidId(reminderId) && (isOwner(userId) || isAdmin());
+        allow list: if isOwner(userId) || isAdmin();
+        allow create: if isVerified() && isValidId(userId) && isValidId(reminderId) && isOwner(userId)
+          && isValidReminder(incoming())
+          && incoming().updatedAt == request.time;
+        allow update: if isVerified() && isValidId(userId) && isValidId(reminderId)
+          && isValidReminder(incoming())
+          && incoming().updatedAt == request.time
+          && (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly(['label', 'time', 'enabled', 'updatedAt']) || isAdmin());
+        allow delete: if isValidId(userId) && isValidId(reminderId) && (isOwner(userId) || isAdmin());
+      }
+
+      // Hifz memorisation & revision progress
+      match /hifzProgress/{surahKey} {
+        allow get: if isValidId(userId) && isValidId(surahKey) && (isOwner(userId) || isAdmin());
+        allow list: if isOwner(userId) || isAdmin();
+        allow create: if isVerified() && isValidId(userId) && isValidId(surahKey) && isOwner(userId)
+          && isValidHifzProgress(incoming())
+          && incoming().updatedAt == request.time;
+        allow update: if isVerified() && isValidId(userId) && isValidId(surahKey)
+          && isValidHifzProgress(incoming())
+          && incoming().surahNumber == existing().surahNumber
+          && incoming().totalAyahs == existing().totalAyahs
+          && incoming().updatedAt == request.time
+          && (
+            (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'memorisedAyahs', 'revisionCount', 'lastRevisedAt',
+              'nextReviewDate', 'confidence', 'notes', 'updatedAt'
+            ])) ||
+            isAdmin()
+          );
+        allow delete: if isValidId(userId) && isValidId(surahKey) && (isOwner(userId) || isAdmin());
+      }
+
+      // Live Qur'an teacher bookings & assessments (terminal state locking on completed/cancelled)
+      match /teacherBookings/{bookingId} {
+        allow get: if isValidId(userId) && isValidId(bookingId) && (isOwner(userId) || isAdmin());
+        allow list: if isOwner(userId) || isAdmin();
+        allow create: if isVerified() && isValidId(userId) && isValidId(bookingId) && isOwner(userId)
+          && isValidTeacherBooking(incoming())
+          && incoming().status == 'requested'
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerified() && isValidId(userId) && isValidId(bookingId)
+          && isValidTeacherBooking(incoming())
+          && incoming().createdAt == existing().createdAt
+          && incoming().teacherId == existing().teacherId
+          && incoming().updatedAt == request.time
+          && (
+            isAdmin() ||
+            (isOwner(userId)
+              && !(existing().status in ['completed', 'cancelled'])
+              && incoming().status in ['requested', 'cancelled']
+              && incoming().diff(existing()).affectedKeys().hasOnly(['preferredSlot', 'notes', 'status', 'updatedAt']))
+          );
+        allow delete: if isValidId(userId) && isValidId(bookingId) && (isOwner(userId) || isAdmin());
+      }
+
+      // Structured Islamic courses progress
+      match /courseProgress/{courseId} {
+        allow get: if isValidId(userId) && isValidId(courseId) && (isOwner(userId) || isAdmin());
+        allow list: if isOwner(userId) || isAdmin();
+        allow create: if isVerified() && isValidId(userId) && isValidId(courseId) && isOwner(userId)
+          && isValidCourseProgress(incoming(), courseId)
+          && incoming().updatedAt == request.time;
+        allow update: if isVerified() && isValidId(userId) && isValidId(courseId)
+          && isValidCourseProgress(incoming(), courseId)
+          && incoming().courseId == existing().courseId
+          && incoming().updatedAt == request.time
+          && (
+            (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly(['completedLessonIds', 'quizScore', 'updatedAt'])) ||
+            isAdmin()
+          );
+        allow delete: if isValidId(userId) && isValidId(courseId) && (isOwner(userId) || isAdmin());
+      }
+
+      // Islamic family education activities checklist
+      match /familyActivities/{activityId} {
+        allow get: if isValidId(userId) && isValidId(activityId) && (isOwner(userId) || isAdmin());
+        allow list: if isOwner(userId) || isAdmin();
+        allow create: if isVerified() && isValidId(userId) && isValidId(activityId) && isOwner(userId)
+          && isValidFamilyActivity(incoming())
+          && incoming().updatedAt == request.time;
+        allow update: if isVerified() && isValidId(userId) && isValidId(activityId)
+          && isValidFamilyActivity(incoming())
+          && incoming().updatedAt == request.time
+          && (
+            (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly(['completed', 'notes', 'updatedAt'])) ||
+            isAdmin()
+          );
+        allow delete: if isValidId(userId) && isValidId(activityId) && (isOwner(userId) || isAdmin());
+      }
+    }
+
+    // Public curated daily Qur'an and Hadith (admin write only)
+    match /dailyContent/{contentId} {
+      allow get: if isValidId(contentId);
+      allow list: if resource.data.type in ['quran', 'hadith'];
+      allow create, update: if isAdmin() && isValidId(contentId)
+        && isValidDailyContent(incoming())
+        && incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(contentId);
+    }
+
+    // Public community announcements (admin write only)
+    match /announcements/{announcementId} {
+      allow get: if isValidId(announcementId);
+      allow list: if resource.data.priority in ['normal', 'important'];
+      allow create: if isAdmin() && isValidId(announcementId)
+        && isValidAnnouncement(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(announcementId)
+        && isValidAnnouncement(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'body', 'language', 'priority', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(announcementId);
+    }
+
+    // Public Islamic book catalog additions (admin write only)
+    match /libraryCatalog/{bookId} {
+      allow get: if isValidId(bookId);
+      allow list: if resource.data.license is string;
+      allow create, update: if isAdmin() && isValidId(bookId)
+        && isValidLibraryEntry(incoming())
+        && incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(bookId);
+    }
+
+    // Flagged AI answers for scholarly review
+    match /flaggedAnswers/{flagId} {
+      allow get: if isValidId(flagId) && (isAdmin() || (isSignedIn() && existing().reporterUid == request.auth.uid));
+      allow list: if isAdmin();
+      allow create: if isVerified() && isValidId(flagId)
+        && isValidFlaggedAnswer(incoming())
+        && incoming().reporterUid == request.auth.uid
+        && incoming().status == 'pending'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(flagId)
+        && isValidFlaggedAnswer(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().reporterUid == existing().reporterUid
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(flagId);
+    }
+
+    // Teacher role applications (admin approval required)
+    match /teacherApplications/{applicantUid} {
+      allow get: if isValidId(applicantUid) && (isOwner(applicantUid) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isVerified() && isValidId(applicantUid) && isOwner(applicantUid)
+        && isValidTeacherApplication(incoming(), applicantUid)
+        && incoming().status == 'pending'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(applicantUid)
+        && isValidTeacherApplication(incoming(), applicantUid)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (isOwner(applicantUid)
+            && existing().status in ['pending', 'rejected']
+            && incoming().status == 'pending'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'email', 'specialty', 'languages', 'qualifications', 'stateCity', 'status', 'updatedAt']))
+        );
+      allow delete: if isAdmin();
+    }
+
+    // Live video/audio streaming sessions (approved teachers & admins only)
+    match /liveSessions/{sessionId} {
+      allow get: if isValidId(sessionId);
+      allow list: if resource.data.status in ['live', 'ended'];
+      allow create: if isApprovedTeacher() && isValidId(sessionId)
+        && isValidLiveSession(incoming())
+        && incoming().hostUid == request.auth.uid
+        && incoming().status == 'live'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(sessionId)
+        && isValidLiveSession(incoming())
+        && incoming().hostUid == existing().hostUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && ((isApprovedTeacher() && existing().hostUid == request.auth.uid) || isAdmin())
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'title', 'surahNumber', 'ayahNumber', 'activeWordIndex', 'updatedAt']);
+      allow delete: if isValidId(sessionId) && ((isApprovedTeacher() && existing().hostUid == request.auth.uid) || isAdmin());
+
+      // WebRTC signaling subcollection per student viewer
+      match /viewers/{viewerId} {
+        allow get: if isValidId(sessionId) && isValidId(viewerId) && (isOwner(viewerId) || isSessionHost(sessionId) || isAdmin());
+        allow list: if isValidId(sessionId) && (isSessionHost(sessionId) || isAdmin());
+        allow create: if isVerified() && isValidId(sessionId) && isValidId(viewerId) && isOwner(viewerId)
+          && isValidLiveViewer(incoming(), viewerId)
+          && incoming().updatedAt == request.time;
+        allow update: if isVerified() && isValidId(sessionId) && isValidId(viewerId)
+          && isValidLiveViewer(incoming(), viewerId)
+          && incoming().viewerUid == existing().viewerUid
+          && incoming().updatedAt == request.time
+          && (isOwner(viewerId) || isSessionHost(sessionId) || isAdmin());
+        allow delete: if isValidId(sessionId) && isValidId(viewerId) && (isOwner(viewerId) || isSessionHost(sessionId) || isAdmin());
+      }
+    }
+
+    function isValidTeacherPricing(data) {
+      return data.keys().hasAll(['currency', 'dailyPrice', 'weeklyPrice', 'monthlyPrice', 'hourlyTeacherRate', 'requireSubscription', 'updatedAt'])
+        && data.keys().hasOnly(['currency', 'dailyPrice', 'weeklyPrice', 'monthlyPrice', 'hourlyTeacherRate', 'perMinuteRate', 'teacherApprovalSlaHours', 'paymentInstructions', 'requireSubscription', 'updatedAt'])
+        && data.currency is string && data.currency.size() >= 1 && data.currency.size() <= 10
+        && data.dailyPrice is number && data.dailyPrice >= 0 && data.dailyPrice <= 10000000
+        && data.weeklyPrice is number && data.weeklyPrice >= 0 && data.weeklyPrice <= 10000000
+        && data.monthlyPrice is number && data.monthlyPrice >= 0 && data.monthlyPrice <= 10000000
+        && data.hourlyTeacherRate is number && data.hourlyTeacherRate >= 0 && data.hourlyTeacherRate <= 10000000
+        && (!('perMinuteRate' in data) || (data.perMinuteRate is number && data.perMinuteRate >= 0 && data.perMinuteRate <= 1000000))
+        && (!('teacherApprovalSlaHours' in data) || (data.teacherApprovalSlaHours is number && data.teacherApprovalSlaHours >= 1 && data.teacherApprovalSlaHours <= 168))
+        && isOptString(data, 'paymentInstructions', 1000)
+        && data.requireSubscription is bool
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPortalRole(data, uid) {
+      return data.keys().hasAll(['uid', 'role', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'role', 'updatedAt'])
+        && data.uid is string && data.uid == uid && data.uid.size() <= 128
+        && data.role in ['student', 'teacher']
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTeacherAvailability(data) {
+      return data.keys().hasAll(['teacherUid', 'teacherName', 'dayLabel', 'startTime', 'durationMinutes', 'language', 'active', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['teacherUid', 'teacherName', 'dayLabel', 'startTime', 'durationMinutes', 'language', 'active', 'createdAt', 'updatedAt'])
+        && isValidId(data.teacherUid)
+        && data.teacherName is string && data.teacherName.size() >= 1 && data.teacherName.size() <= 100
+        && data.dayLabel is string && data.dayLabel.size() >= 1 && data.dayLabel.size() <= 60
+        && data.startTime is string && data.startTime.size() >= 1 && data.startTime.size() <= 30
+        && data.durationMinutes in [30, 60]
+        && data.language in ['en', 'ha', 'ar']
+        && data.active is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAppointment(data) {
+      return data.keys().hasAll(['studentUid', 'studentName', 'scheduledLabel', 'durationMinutes', 'plan', 'topic', 'surahNumber', 'status', 'currency', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['studentUid', 'studentName', 'studentEmail', 'slotId', 'scheduledLabel', 'durationMinutes', 'plan', 'topic', 'surahNumber', 'status', 'assignedTeacherUid', 'assignedTeacherName', 'totalMinutesOnline', 'amountDeducted', 'currency', 'createdAt', 'updatedAt'])
+        && isValidId(data.studentUid)
+        && data.studentName is string && data.studentName.size() >= 1 && data.studentName.size() <= 100
+        && isOptString(data, 'studentEmail', 200)
+        && isOptString(data, 'slotId', 128)
+        && data.scheduledLabel is string && data.scheduledLabel.size() >= 1 && data.scheduledLabel.size() <= 120
+        && data.durationMinutes in [30, 60]
+        && data.plan in ['daily', 'weekly', 'monthly', 'wallet_per_minute']
+        && data.topic is string && data.topic.size() >= 1 && data.topic.size() <= 160
+        && data.surahNumber is int && data.surahNumber >= 1 && data.surahNumber <= 114
+        && data.status in ['open', 'accepted', 'in_progress', 'completed', 'cancelled']
+        && isOptString(data, 'assignedTeacherUid', 128)
+        && isOptString(data, 'assignedTeacherName', 100)
+        && (!('totalMinutesOnline' in data) || (data.totalMinutesOnline is number && data.totalMinutesOnline >= 0 && data.totalMinutesOnline <= 10080))
+        && (!('amountDeducted' in data) || (data.amountDeducted is number && data.amountDeducted >= 0 && data.amountDeducted <= 100000000))
+        && data.currency is string && data.currency.size() >= 1 && data.currency.size() <= 10
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStudentWallet(data, studentUid) {
+      return data.keys().hasAll(['uid', 'fullName', 'balance', 'currency', 'totalDeposited', 'totalSpent', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'fullName', 'balance', 'currency', 'totalDeposited', 'totalSpent', 'updatedAt'])
+        && data.uid is string && data.uid == studentUid && data.uid.size() <= 128
+        && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 100
+        && data.balance is number && data.balance >= 0 && data.balance <= 1000000000
+        && data.currency is string && data.currency.size() >= 1 && data.currency.size() <= 10
+        && data.totalDeposited is number && data.totalDeposited >= 0 && data.totalDeposited <= 1000000000
+        && data.totalSpent is number && data.totalSpent >= 0 && data.totalSpent <= 1000000000
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWalletDeposit(data) {
+      return data.keys().hasAll(['studentUid', 'studentName', 'amount', 'currency', 'paymentReference', 'paymentMethod', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['studentUid', 'studentName', 'studentEmail', 'amount', 'currency', 'paymentReference', 'paymentMethod', 'status', 'reviewNote', 'createdAt', 'updatedAt'])
+        && isValidId(data.studentUid)
+        && data.studentName is string && data.studentName.size() >= 1 && data.studentName.size() <= 100
+        && isOptString(data, 'studentEmail', 200)
+        && data.amount is number && data.amount > 0 && data.amount <= 100000000
+        && data.currency is string && data.currency.size() >= 1 && data.currency.size() <= 10
+        && data.paymentReference is string && data.paymentReference.size() >= 2 && data.paymentReference.size() <= 120
+        && data.paymentMethod in ['bank_transfer', 'pos', 'card_manual']
+        && data.status in ['pending', 'approved', 'rejected']
+        && isOptString(data, 'reviewNote', 500)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStudentSubscription(data, studentUid) {
+      return data.keys().hasAll(['uid', 'fullName', 'plan', 'amountPaid', 'currency', 'status', 'startedAt', 'expiresAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'fullName', 'email', 'plan', 'amountPaid', 'currency', 'status', 'startedAt', 'expiresAt', 'updatedAt'])
+        && data.uid is string && data.uid == studentUid && data.uid.size() <= 128
+        && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 100
+        && isOptString(data, 'email', 200)
+        && data.plan in ['daily', 'weekly', 'monthly']
+        && data.amountPaid is number && data.amountPaid >= 0 && data.amountPaid <= 100000000
+        && data.currency is string && data.currency.size() >= 1 && data.currency.size() <= 10
+        && data.status in ['active', 'expired', 'revoked']
+        && data.startedAt is timestamp
+        && data.expiresAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSubscriptionRequest(data) {
+      return data.keys().hasAll(['studentUid', 'studentName', 'plan', 'amount', 'currency', 'paymentReference', 'paymentMethod', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['studentUid', 'studentName', 'studentEmail', 'plan', 'amount', 'currency', 'paymentReference', 'paymentMethod', 'status', 'reviewNote', 'createdAt', 'updatedAt'])
+        && isValidId(data.studentUid)
+        && data.studentName is string && data.studentName.size() >= 1 && data.studentName.size() <= 100
+        && isOptString(data, 'studentEmail', 200)
+        && data.plan in ['daily', 'weekly', 'monthly']
+        && data.amount is number && data.amount >= 0 && data.amount <= 100000000
+        && data.currency is string && data.currency.size() >= 1 && data.currency.size() <= 10
+        && data.paymentReference is string && data.paymentReference.size() >= 2 && data.paymentReference.size() <= 120
+        && data.paymentMethod in ['bank_transfer', 'pos', 'card_manual']
+        && data.status in ['pending', 'approved', 'rejected']
+        && isOptString(data, 'reviewNote', 500)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTeacherWallet(data, teacherUid) {
+      return data.keys().hasAll(['uid', 'teacherName', 'bankName', 'accountName', 'accountNumber', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'teacherName', 'bankName', 'accountName', 'accountNumber', 'approvedHourlyRate', 'updatedAt'])
+        && data.uid is string && data.uid == teacherUid && data.uid.size() <= 128
+        && data.teacherName is string && data.teacherName.size() >= 1 && data.teacherName.size() <= 100
+        && data.bankName is string && data.bankName.size() >= 1 && data.bankName.size() <= 100
+        && data.accountName is string && data.accountName.size() >= 1 && data.accountName.size() <= 100
+        && data.accountNumber is string && data.accountNumber.size() >= 4 && data.accountNumber.size() <= 40
+        && (!('approvedHourlyRate' in data) || (data.approvedHourlyRate is number && data.approvedHourlyRate >= 0 && data.approvedHourlyRate <= 10000000))
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTeacherWalletEntry(data) {
+      return data.keys().hasAll(['teacherUid', 'teacherName', 'sessionTitle', 'sessionDate', 'hours', 'hourlyRate', 'amount', 'currency', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['teacherUid', 'teacherName', 'sessionTitle', 'sessionDate', 'hours', 'hourlyRate', 'amount', 'currency', 'notes', 'status', 'reviewNote', 'createdAt', 'updatedAt'])
+        && isValidId(data.teacherUid)
+        && data.teacherName is string && data.teacherName.size() >= 1 && data.teacherName.size() <= 100
+        && data.sessionTitle is string && data.sessionTitle.size() >= 1 && data.sessionTitle.size() <= 140
+        && data.sessionDate is string && data.sessionDate.size() >= 4 && data.sessionDate.size() <= 30
+        && data.hours is number && data.hours > 0 && data.hours <= 24
+        && data.hourlyRate is number && data.hourlyRate >= 0 && data.hourlyRate <= 10000000
+        && data.amount is number && data.amount >= 0 && data.amount <= 240000000
+        && data.currency is string && data.currency.size() >= 1 && data.currency.size() <= 10
+        && isOptString(data, 'notes', 500)
+        && data.status in ['pending', 'approved', 'paid', 'rejected']
+        && isOptString(data, 'reviewNote', 500)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Platform pricing configuration controlled by Admin
+    match /appConfig/{configId} {
+      allow get: if isValidId(configId) && configId == 'teacherPricing';
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && configId == 'teacherPricing'
+        && isValidTeacherPricing(incoming())
+        && incoming().updatedAt == request.time;
+      allow delete: if isAdmin();
+    }
+
+    // Locked Live Qur'an Teacher portal role (student or teacher; create once, admin can change)
+    match /portalRoles/{uid} {
+      allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isVerified() && isValidId(uid) && isOwner(uid)
+        && isValidPortalRole(incoming(), uid)
+        && incoming().updatedAt == request.time;
+      allow update, delete: if isAdmin();
+    }
+
+    // Teacher-published available time slots (30 or 60 mins)
+    match /teacherAvailability/{slotId} {
+      allow get: if isValidId(slotId) && (isAdmin() || existing().active == true || (isSignedIn() && existing().teacherUid == request.auth.uid));
+      allow list: if isAdmin() || resource.data.active == true || (isSignedIn() && resource.data.teacherUid == request.auth.uid);
+      allow create: if isApprovedTeacher() && isValidId(slotId)
+        && isValidTeacherAvailability(incoming())
+        && incoming().teacherUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(slotId)
+        && isValidTeacherAvailability(incoming())
+        && incoming().teacherUid == existing().teacherUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (isAdmin() || (isApprovedTeacher() && existing().teacherUid == request.auth.uid));
+      allow delete: if isValidId(slotId) && (isAdmin() || (isApprovedTeacher() && existing().teacherUid == request.auth.uid));
+    }
+
+    // Shared real-time appointments pool (first online approved teacher claims open request atomically)
+    match /appointments/{appointmentId} {
+      allow get: if isValidId(appointmentId) && (
+        isAdmin() ||
+        (isSignedIn() && existing().studentUid == request.auth.uid) ||
+        (isApprovedTeacher() && (existing().status == 'open' || existing().assignedTeacherUid == request.auth.uid))
+      );
+      allow list: if isAdmin() ||
+        (isSignedIn() && resource.data.studentUid == request.auth.uid) ||
+        (isApprovedTeacher() && (resource.data.status == 'open' || resource.data.assignedTeacherUid == request.auth.uid));
+      allow create: if isVerified() && isValidId(appointmentId)
+        && isValidAppointment(incoming())
+        && incoming().studentUid == request.auth.uid
+        && incoming().status == 'open'
+        && !('assignedTeacherUid' in incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(appointmentId)
+        && isValidAppointment(incoming())
+        && incoming().studentUid == existing().studentUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (isApprovedTeacher()
+            && existing().status == 'open'
+            && incoming().status == 'accepted'
+            && incoming().assignedTeacherUid == request.auth.uid) ||
+          (isApprovedTeacher()
+            && existing().assignedTeacherUid == request.auth.uid
+            && existing().status in ['accepted', 'in_progress']
+            && incoming().status in ['in_progress', 'completed']
+            && incoming().assignedTeacherUid == existing().assignedTeacherUid) ||
+          (isVerified()
+            && existing().studentUid == request.auth.uid
+            && (
+              (existing().status == 'open' && incoming().status == 'cancelled') ||
+              (incoming().status == existing().status
+                && incoming().diff(existing()).affectedKeys().hasOnly(['totalMinutesOnline', 'amountDeducted', 'updatedAt']))
+            ))
+        );
+      allow delete: if isAdmin();
+    }
+
+    // Student auto-created wallet (students can only create at 0 and monotonically deduct; only admin can credit)
+    match /studentWallets/{studentUid} {
+      allow get: if isValidId(studentUid) && (isOwner(studentUid) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(studentUid)
+        && isValidStudentWallet(incoming(), studentUid)
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (isActiveMember() && isOwner(studentUid)
+            && incoming().balance == 0
+            && incoming().totalDeposited == 0
+            && incoming().totalSpent == 0)
+        );
+      allow update: if isValidId(studentUid)
+        && isValidStudentWallet(incoming(), studentUid)
+        && incoming().uid == existing().uid
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (isActiveMember() && isOwner(studentUid)
+            && incoming().balance <= existing().balance
+            && incoming().totalDeposited == existing().totalDeposited
+            && incoming().totalSpent >= existing().totalSpent
+            && incoming().diff(existing()).affectedKeys().hasOnly(['balance', 'totalSpent', 'updatedAt']))
+        );
+      allow delete: if isAdmin();
+    }
+
+    // Student wallet deposit requests (admin verifies and credits studentWallets)
+    match /walletDeposits/{depositId} {
+      allow get: if isValidId(depositId) && (isAdmin() || (isSignedIn() && existing().studentUid == request.auth.uid));
+      allow list: if isAdmin() || (isSignedIn() && resource.data.studentUid == request.auth.uid);
+      allow create: if isVerified() && isValidId(depositId)
+        && isValidWalletDeposit(incoming())
+        && incoming().studentUid == request.auth.uid
+        && incoming().status == 'pending'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(depositId)
+        && isValidWalletDeposit(incoming())
+        && incoming().studentUid == existing().studentUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isAdmin();
+    }
+
+    // Verified active student subscriptions (admin writes only)
+    match /studentSubscriptions/{studentUid} {
+      allow get: if isValidId(studentUid) && (isOwner(studentUid) || isAdmin());
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(studentUid)
+        && isValidStudentSubscription(incoming(), studentUid)
+        && incoming().updatedAt == request.time;
+      allow delete: if isAdmin();
+    }
+
+    // Student payment confirmation requests (daily/weekly/monthly)
+    match /subscriptionRequests/{requestId} {
+      allow get: if isValidId(requestId) && (isAdmin() || (isSignedIn() && existing().studentUid == request.auth.uid));
+      allow list: if isAdmin() || (isSignedIn() && resource.data.studentUid == request.auth.uid);
+      allow create: if isVerified() && isValidId(requestId)
+        && isValidSubscriptionRequest(incoming())
+        && incoming().studentUid == request.auth.uid
+        && incoming().status == 'pending'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(requestId)
+        && isValidSubscriptionRequest(incoming())
+        && incoming().studentUid == existing().studentUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isAdmin();
+    }
+
+    // Teacher payout bank profile (hourly rate override is admin-only)
+    match /teacherWallets/{teacherUid} {
+      allow get: if isValidId(teacherUid) && (isOwner(teacherUid) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isVerified() && isValidId(teacherUid)
+        && isValidTeacherWallet(incoming(), teacherUid)
+        && incoming().updatedAt == request.time
+        && (isAdmin() || (isOwner(teacherUid) && !('approvedHourlyRate' in incoming())));
+      allow update: if isVerified() && isValidId(teacherUid)
+        && isValidTeacherWallet(incoming(), teacherUid)
+        && incoming().uid == existing().uid
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (isOwner(teacherUid)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['teacherName', 'bankName', 'accountName', 'accountNumber', 'updatedAt']))
+        );
+      allow delete: if isAdmin();
+    }
+
+    // Teacher hourly earnings & payout approval ledger
+    match /teacherWalletEntries/{entryId} {
+      allow get: if isValidId(entryId) && (isAdmin() || (isSignedIn() && existing().teacherUid == request.auth.uid));
+      allow list: if isAdmin() || (isSignedIn() && resource.data.teacherUid == request.auth.uid);
+      allow create: if isApprovedTeacher() && isValidId(entryId)
+        && isValidTeacherWalletEntry(incoming())
+        && incoming().teacherUid == request.auth.uid
+        && incoming().status == 'pending'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(entryId)
+        && isValidTeacherWalletEntry(incoming())
+        && incoming().teacherUid == existing().teacherUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isAdmin();
+    }
+
+    // Immutable admin audit logs
+    match /auditLogs/{logId} {
+      allow get: if isValidId(logId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(logId)
+        && isValidAuditLog(incoming())
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // =====================================================================
+    // UMMAH CONNECT LIVE FM — HARDENED SECURITY RULES
+    // =====================================================================
+
+    function isFmUserNotSuspended() {
+      return !exists(/databases/$(database)/documents/fmProfiles/$(request.auth.uid)) ||
+        get(/databases/$(database)/documents/fmProfiles/$(request.auth.uid)).data.suspended == false;
+    }
+
+    function isApprovedBroadcaster() {
+      return isAdmin() || (
+        isVerified() &&
+        isFmUserNotSuspended() &&
+        exists(/databases/$(database)/documents/fmApplications/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/fmApplications/$(request.auth.uid)).data.status == 'approved'
+      );
+    }
+
+    function isFmBroadcastHost(broadcastId) {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/fmBroadcasts/$(broadcastId)) &&
+        get(/databases/$(database)/documents/fmBroadcasts/$(broadcastId)).data.hostUid == request.auth.uid;
+    }
+
+    function isFmSafeUrl(data, key, maxLen) {
+      return !(key in data) || (
+        data[key] is string &&
+        data[key].size() <= maxLen &&
+        (data[key] == '' || data[key].matches('^https://.*') || data[key].matches('^http://.*'))
+      );
+    }
+
+    function isValidFmProfile(data, uid) {
+      return data.keys().hasAll(['uid', 'fullName', 'username', 'country', 'state', 'city', 'suspended', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'uid', 'fullName', 'username', 'email', 'phone', 'photoURL',
+          'country', 'state', 'city', 'bio', 'suspended', 'rulesAcceptedAt',
+          'createdAt', 'updatedAt'
+        ])
+        && data.uid is string && data.uid == uid && data.uid.size() <= 128
+        && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 120
+        && data.username is string && data.username.size() >= 2 && data.username.size() <= 40
+        && data.username.matches('^[a-zA-Z0-9_\\.\\-]+$')
+        && isOptString(data, 'email', 200)
+        && isOptString(data, 'phone', 40)
+        && isFmSafeUrl(data, 'photoURL', 500)
+        && data.country is string && data.country.size() >= 1 && data.country.size() <= 80
+        && data.state is string && data.state.size() >= 1 && data.state.size() <= 80
+        && data.city is string && data.city.size() >= 1 && data.city.size() <= 80
+        && isOptString(data, 'bio', 600)
+        && data.suspended is bool
+        && (!('rulesAcceptedAt' in data) || data.rulesAcceptedAt is timestamp)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFmApplication(data, applicantUid) {
+      return data.keys().hasAll([
+          'uid', 'fullName', 'stationName', 'stationUsername', 'description',
+          'category', 'country', 'state', 'city', 'contactInfo',
+          'rulesAccepted', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'fullName', 'email', 'stationName', 'stationUsername', 'logoUrl',
+          'description', 'category', 'country', 'state', 'city', 'contactInfo',
+          'rulesAccepted', 'status', 'reviewNote', 'createdAt', 'updatedAt'
+        ])
+        && data.uid is string && data.uid == applicantUid && data.uid.size() <= 128
+        && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 120
+        && isOptString(data, 'email', 200)
+        && data.stationName is string && data.stationName.size() >= 2 && data.stationName.size() <= 100
+        && data.stationUsername is string && data.stationUsername.size() >= 3 && data.stationUsername.size() <= 40
+        && data.stationUsername.matches('^[a-zA-Z0-9_]+$')
+        && isFmSafeUrl(data, 'logoUrl', 500)
+        && data.description is string && data.description.size() >= 5 && data.description.size() <= 1000
+        && data.category is string && data.category.size() >= 2 && data.category.size() <= 60
+        && data.country is string && data.country.size() >= 1 && data.country.size() <= 80
+        && data.state is string && data.state.size() >= 1 && data.state.size() <= 80
+        && data.city is string && data.city.size() >= 1 && data.city.size() <= 80
+        && data.contactInfo is string && data.contactInfo.size() >= 3 && data.contactInfo.size() <= 200
+        && data.rulesAccepted is bool && data.rulesAccepted == true
+        && data.status in ['pending', 'approved', 'rejected', 'suspended']
+        && isOptString(data, 'reviewNote', 500)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFmStation(data, stationId) {
+      return data.keys().hasAll([
+          'stationId', 'ownerUid', 'ownerName', 'name', 'username', 'description',
+          'category', 'country', 'state', 'city', 'isLive', 'followersCount',
+          'totalListeners', 'totalBroadcasts', 'totalListeningMinutes', 'status',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'stationId', 'ownerUid', 'ownerName', 'name', 'username', 'logoUrl', 'coverUrl',
+          'description', 'category', 'country', 'state', 'city', 'contactInfo', 'socialUrl',
+          'accentColor', 'isLive', 'activeBroadcastId', 'followersCount', 'totalListeners',
+          'totalBroadcasts', 'totalListeningMinutes', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.stationId is string && data.stationId == stationId && data.stationId.size() <= 128
+        && isValidId(data.ownerUid)
+        && data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 120
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 100
+        && data.username is string && data.username.size() >= 3 && data.username.size() <= 40
+        && data.username.matches('^[a-zA-Z0-9_]+$')
+        && isFmSafeUrl(data, 'logoUrl', 500)
+        && isFmSafeUrl(data, 'coverUrl', 500)
+        && data.description is string && data.description.size() <= 1200
+        && data.category is string && data.category.size() >= 2 && data.category.size() <= 60
+        && data.country is string && data.country.size() >= 1 && data.country.size() <= 80
+        && data.state is string && data.state.size() >= 1 && data.state.size() <= 80
+        && data.city is string && data.city.size() >= 1 && data.city.size() <= 80
+        && isOptString(data, 'contactInfo', 200)
+        && isFmSafeUrl(data, 'socialUrl', 300)
+        && isOptString(data, 'accentColor', 20)
+        && data.isLive is bool
+        && isOptString(data, 'activeBroadcastId', 128)
+        && data.followersCount is int && data.followersCount >= 0
+        && data.totalListeners is int && data.totalListeners >= 0
+        && data.totalBroadcasts is int && data.totalBroadcasts >= 0
+        && data.totalListeningMinutes is number && data.totalListeningMinutes >= 0
+        && data.status in ['active', 'suspended']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFmBroadcast(data, broadcastId) {
+      return data.keys().hasAll([
+          'broadcastId', 'stationId', 'stationName', 'stationUsername', 'hostUid', 'hostName',
+          'title', 'description', 'category', 'country', 'state', 'city', 'roomName', 'transport',
+          'recordEnabled', 'recordingPermission', 'status', 'listenerCount', 'peakListeners',
+          'durationSeconds', 'startedAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'broadcastId', 'stationId', 'stationName', 'stationUsername', 'stationLogoUrl',
+          'hostUid', 'hostName', 'title', 'description', 'category', 'coverUrl', 'country',
+          'state', 'city', 'roomName', 'transport', 'recordEnabled', 'recordingPermission',
+          'status', 'listenerCount', 'peakListeners', 'durationSeconds', 'startedAt',
+          'endedAt', 'updatedAt'
+        ])
+        && data.broadcastId is string && data.broadcastId == broadcastId && data.broadcastId.size() <= 128
+        && isValidId(data.stationId)
+        && data.stationName is string && data.stationName.size() >= 1 && data.stationName.size() <= 100
+        && data.stationUsername is string && data.stationUsername.size() >= 1 && data.stationUsername.size() <= 40
+        && isFmSafeUrl(data, 'stationLogoUrl', 500)
+        && isValidId(data.hostUid)
+        && data.hostName is string && data.hostName.size() >= 1 && data.hostName.size() <= 120
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 140
+        && data.description is string && data.description.size() <= 1000
+        && data.category is string && data.category.size() >= 2 && data.category.size() <= 60
+        && isFmSafeUrl(data, 'coverUrl', 500)
+        && data.country is string && data.country.size() >= 1 && data.country.size() <= 80
+        && data.state is string && data.state.size() >= 1 && data.state.size() <= 80
+        && data.city is string && data.city.size() >= 1 && data.city.size() <= 80
+        && data.roomName is string && data.roomName.matches('^fm_[a-zA-Z0-9_\\-]{3,80}$')
+        && data.transport in ['cloud_relay', 'webrtc', 'livekit']
+        && data.recordEnabled is bool
+        && data.recordingPermission in ['public_download', 'public_stream', 'approved_only', 'private']
+        && data.status in ['live', 'paused', 'ended']
+        && data.listenerCount is int && data.listenerCount >= 0 && data.listenerCount <= 1000000
+        && data.peakListeners is int && data.peakListeners >= 0 && data.peakListeners <= 1000000
+        && data.durationSeconds is int && data.durationSeconds >= 0 && data.durationSeconds <= 172800
+        && data.startedAt is timestamp
+        && (!('endedAt' in data) || data.endedAt is timestamp)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFmBroadcastListener(data, listenerUid) {
+      return data.keys().hasAll(['listenerUid', 'listenerName', 'status', 'updatedAt'])
+        && data.keys().hasOnly([
+          'listenerUid', 'listenerName', 'offer', 'answer',
+          'hostCandidates', 'viewerCandidates', 'status', 'updatedAt'
+        ])
+        && data.listenerUid is string && data.listenerUid == listenerUid && data.listenerUid.size() <= 128
+        && data.listenerName is string && data.listenerName.size() >= 1 && data.listenerName.size() <= 100
+        && isOptString(data, 'offer', 16000)
+        && isOptString(data, 'answer', 16000)
+        && isOptBoundedList(data, 'hostCandidates', 40)
+        && isOptBoundedList(data, 'viewerCandidates', 40)
+        && data.status in ['joining', 'connected', 'left']
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFmRecording(data, recordingId) {
+      return data.keys().hasAll([
+          'recordingId', 'broadcastId', 'stationId', 'stationName', 'stationUsername',
+          'hostUid', 'hostName', 'title', 'description', 'category', 'dateLabel',
+          'startTimeLabel', 'endTimeLabel', 'durationSeconds', 'fileSizeBytes', 'mimeType',
+          'localOnly', 'permission', 'playCount', 'downloadCount', 'status',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'recordingId', 'broadcastId', 'stationId', 'stationName', 'stationUsername',
+          'stationLogoUrl', 'hostUid', 'hostName', 'title', 'description', 'category',
+          'coverUrl', 'dateLabel', 'startTimeLabel', 'endTimeLabel', 'durationSeconds',
+          'fileSizeBytes', 'mimeType', 'storagePath', 'storageUrl', 'localOnly',
+          'permission', 'playCount', 'downloadCount', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.recordingId is string && data.recordingId == recordingId && data.recordingId.size() <= 128
+        && isValidId(data.broadcastId)
+        && isValidId(data.stationId)
+        && data.stationName is string && data.stationName.size() >= 1 && data.stationName.size() <= 100
+        && data.stationUsername is string && data.stationUsername.size() >= 1 && data.stationUsername.size() <= 40
+        && isFmSafeUrl(data, 'stationLogoUrl', 500)
+        && isValidId(data.hostUid)
+        && data.hostName is string && data.hostName.size() >= 1 && data.hostName.size() <= 120
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 140
+        && data.description is string && data.description.size() <= 1000
+        && data.category is string && data.category.size() >= 2 && data.category.size() <= 60
+        && isFmSafeUrl(data, 'coverUrl', 500)
+        && data.dateLabel is string && data.dateLabel.size() <= 40
+        && data.startTimeLabel is string && data.startTimeLabel.size() <= 20
+        && data.endTimeLabel is string && data.endTimeLabel.size() <= 20
+        && data.durationSeconds is int && data.durationSeconds >= 0 && data.durationSeconds <= 172800
+        && data.fileSizeBytes is int && data.fileSizeBytes >= 0 && data.fileSizeBytes <= 2147483647
+        && data.mimeType is string && data.mimeType.size() <= 80
+        && isOptString(data, 'storagePath', 300)
+        && isFmSafeUrl(data, 'storageUrl', 1000)
+        && data.localOnly is bool
+        && data.permission in ['public_download', 'public_stream', 'approved_only', 'private']
+        && data.playCount is int && data.playCount >= 0
+        && data.downloadCount is int && data.downloadCount >= 0
+        && data.status in ['active', 'hidden']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFmSchedule(data, scheduleId) {
+      return data.keys().hasAll([
+          'scheduleId', 'stationId', 'stationName', 'ownerUid', 'title',
+          'category', 'scheduledFor', 'durationMinutes', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'scheduleId', 'stationId', 'stationName', 'ownerUid', 'title', 'description',
+          'category', 'scheduledFor', 'durationMinutes', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.scheduleId is string && data.scheduleId == scheduleId && data.scheduleId.size() <= 128
+        && isValidId(data.stationId)
+        && data.stationName is string && data.stationName.size() >= 1 && data.stationName.size() <= 100
+        && isValidId(data.ownerUid)
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 140
+        && isOptString(data, 'description', 800)
+        && data.category is string && data.category.size() >= 2 && data.category.size() <= 60
+        && data.scheduledFor is string && data.scheduledFor.size() >= 4 && data.scheduledFor.size() <= 40
+        && data.durationMinutes is int && data.durationMinutes >= 5 && data.durationMinutes <= 720
+        && data.status in ['scheduled', 'live', 'completed', 'cancelled']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFmFollower(data) {
+      return data.keys().hasAll([
+          'stationId', 'stationName', 'followerUid', 'notifyLive',
+          'notifyRecordings', 'notifySchedules', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'stationId', 'stationName', 'followerUid', 'followerName',
+          'notifyLive', 'notifyRecordings', 'notifySchedules', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.stationId)
+        && data.stationName is string && data.stationName.size() >= 1 && data.stationName.size() <= 100
+        && isValidId(data.followerUid)
+        && isOptString(data, 'followerName', 100)
+        && data.notifyLive is bool
+        && data.notifyRecordings is bool
+        && data.notifySchedules is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFmNotification(data) {
+      return data.keys().hasAll(['recipientUid', 'senderUid', 'type', 'title', 'body', 'read', 'createdAt'])
+        && data.keys().hasOnly(['recipientUid', 'senderUid', 'type', 'title', 'body', 'targetId', 'read', 'createdAt'])
+        && isValidId(data.recipientUid)
+        && isValidId(data.senderUid)
+        && data.type in ['application', 'live', 'recording', 'schedule', 'moderation']
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 140
+        && data.body is string && data.body.size() >= 1 && data.body.size() <= 600
+        && isOptString(data, 'targetId', 128)
+        && data.read is bool
+        && data.createdAt is timestamp;
+    }
+
+    function isValidFmReport(data) {
+      return data.keys().hasAll([
+          'reporterUid', 'targetType', 'targetId', 'targetLabel',
+          'reason', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'reporterUid', 'targetType', 'targetId', 'targetLabel',
+          'reason', 'details', 'status', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.reporterUid)
+        && data.targetType in ['broadcast', 'station', 'recording', 'user']
+        && isValidId(data.targetId)
+        && data.targetLabel is string && data.targetLabel.size() >= 1 && data.targetLabel.size() <= 140
+        && data.reason is string && data.reason.size() >= 2 && data.reason.size() <= 120
+        && isOptString(data, 'details', 800)
+        && data.status in ['pending', 'reviewed', 'resolved', 'dismissed']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFmSettings(data) {
+      return data.keys().hasAll([
+          'maxRecordingMinutes', 'maxStorageMbPerStation', 'allowNewApplications',
+          'requireEmailVerification', 'defaultBitrateKbps', 'maintenanceMode', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'maxRecordingMinutes', 'maxStorageMbPerStation', 'allowNewApplications',
+          'requireEmailVerification', 'defaultBitrateKbps', 'broadcastingRulesText',
+          'maintenanceMode', 'updatedAt'
+        ])
+        && data.maxRecordingMinutes is int && data.maxRecordingMinutes >= 5 && data.maxRecordingMinutes <= 720
+        && data.maxStorageMbPerStation is int && data.maxStorageMbPerStation >= 50 && data.maxStorageMbPerStation <= 102400
+        && data.allowNewApplications is bool
+        && data.requireEmailVerification is bool
+        && data.defaultBitrateKbps is int && data.defaultBitrateKbps >= 32 && data.defaultBitrateKbps <= 320
+        && isOptString(data, 'broadcastingRulesText', 2000)
+        && data.maintenanceMode is bool
+        && data.updatedAt is timestamp;
+    }
+
+    // 1. Extended Live FM user profiles (private PII)
+    match /fmProfiles/{uid} {
+      allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isVerified() && isValidId(uid) && isOwner(uid)
+        && isValidFmProfile(incoming(), uid)
+        && incoming().suspended == false
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(uid)
+        && isValidFmProfile(incoming(), uid)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (isOwner(uid) && incoming().suspended == existing().suspended)
+        );
+      allow delete: if isAdmin();
+    }
+
+    // 2. Broadcaster applications (strictly non-self-approvable)
+    match /fmApplications/{applicantUid} {
+      allow get: if isValidId(applicantUid) && (isOwner(applicantUid) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isVerified() && isValidId(applicantUid) && isOwner(applicantUid)
+        && isFmUserNotSuspended()
+        && isValidFmApplication(incoming(), applicantUid)
+        && incoming().status == 'pending'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(applicantUid)
+        && isValidFmApplication(incoming(), applicantUid)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (isVerified() && isOwner(applicantUid)
+            && existing().status in ['pending', 'rejected']
+            && incoming().status == 'pending')
+        );
+      allow delete: if isAdmin();
+    }
+
+    // 3. Dedicated radio stations (public read for active, owner/admin write)
+    match /fmStations/{stationId} {
+      allow get: if isValidId(stationId) && (
+        existing().status == 'active' ||
+        isAdmin() ||
+        (isSignedIn() && existing().ownerUid == request.auth.uid)
+      );
+      allow list: if resource.data.status == 'active' || isAdmin() || (isSignedIn() && resource.data.ownerUid == request.auth.uid);
+      allow create: if isApprovedBroadcaster() && isValidId(stationId)
+        && isValidFmStation(incoming(), stationId)
+        && (isAdmin() || (incoming().ownerUid == request.auth.uid && incoming().status == 'active'))
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(stationId)
+        && isValidFmStation(incoming(), stationId)
+        && incoming().stationId == existing().stationId
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (isApprovedBroadcaster() && existing().ownerUid == request.auth.uid
+            && incoming().status == existing().status) ||
+          (isVerified()
+            && incoming().diff(existing()).affectedKeys().hasOnly(['followersCount', 'updatedAt'])
+            && (incoming().followersCount == existing().followersCount + 1 ||
+                incoming().followersCount == existing().followersCount - 1))
+        );
+      allow delete: if isAdmin();
+    }
+
+    // 4. Broadcasting categories
+    match /fmCategories/{categoryId} {
+      allow get, list: if true;
+      allow create, update, delete: if isAdmin() && isValidId(categoryId);
+    }
+
+    // 5. Live & past audio broadcasts
+    match /fmBroadcasts/{broadcastId} {
+      allow get, list: if true;
+      allow create: if isApprovedBroadcaster() && isValidId(broadcastId)
+        && isValidFmBroadcast(incoming(), broadcastId)
+        && incoming().hostUid == request.auth.uid
+        && incoming().status == 'live'
+        && incoming().startedAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(broadcastId)
+        && isValidFmBroadcast(incoming(), broadcastId)
+        && incoming().broadcastId == existing().broadcastId
+        && incoming().hostUid == existing().hostUid
+        && incoming().stationId == existing().stationId
+        && incoming().startedAt == existing().startedAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (isApprovedBroadcaster() && existing().hostUid == request.auth.uid)
+        );
+      allow delete: if isAdmin();
+
+      // WebRTC P2P signaling & live presence subcollection
+      match /listeners/{listenerUid} {
+        allow get: if isValidId(broadcastId) && isValidId(listenerUid) && (
+          isOwner(listenerUid) || isFmBroadcastHost(broadcastId) || isAdmin()
+        );
+        allow list: if isValidId(broadcastId) && (
+          isFmBroadcastHost(broadcastId) || isAdmin()
+        );
+        allow create: if isSignedIn() && isValidId(broadcastId) && isValidId(listenerUid)
+          && isOwner(listenerUid)
+          && isValidFmBroadcastListener(incoming(), listenerUid)
+          && incoming().updatedAt == request.time;
+        allow update: if isSignedIn() && isValidId(broadcastId) && isValidId(listenerUid)
+          && isValidFmBroadcastListener(incoming(), listenerUid)
+          && incoming().listenerUid == existing().listenerUid
+          && incoming().updatedAt == request.time
+          && (isOwner(listenerUid) || isFmBroadcastHost(broadcastId) || isAdmin());
+        allow delete: if isSignedIn() && isValidId(broadcastId) && isValidId(listenerUid)
+          && (isOwner(listenerUid) || isFmBroadcastHost(broadcastId) || isAdmin());
+      }
+    }
+
+    // 6. Archived broadcast recordings (strict permission enforcement)
+    match /fmRecordings/{recordingId} {
+      allow get: if isValidId(recordingId) && (
+        isAdmin() ||
+        (isSignedIn() && existing().hostUid == request.auth.uid) ||
+        (existing().status == 'active' && existing().permission in ['public_download', 'public_stream']) ||
+        (existing().status == 'active' && existing().permission == 'approved_only' && isVerified())
+      );
+      allow list: if isAdmin()
+        || (isSignedIn() && resource.data.hostUid == request.auth.uid)
+        || (resource.data.status == 'active' && resource.data.permission in ['public_download', 'public_stream'])
+        || (resource.data.status == 'active' && resource.data.permission == 'approved_only' && isVerified());
+      allow create: if isApprovedBroadcaster() && isValidId(recordingId)
+        && isValidFmRecording(incoming(), recordingId)
+        && incoming().hostUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(recordingId)
+        && isValidFmRecording(incoming(), recordingId)
+        && incoming().recordingId == existing().recordingId
+        && incoming().hostUid == existing().hostUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (isApprovedBroadcaster() && existing().hostUid == request.auth.uid) ||
+          (incoming().diff(existing()).affectedKeys().hasOnly(['playCount', 'downloadCount', 'updatedAt'])
+            && existing().status == 'active'
+            && existing().permission in ['public_download', 'public_stream', 'approved_only']
+            && (incoming().playCount == existing().playCount || incoming().playCount == existing().playCount + 1)
+            && (incoming().downloadCount == existing().downloadCount ||
+                (existing().permission == 'public_download' && incoming().downloadCount == existing().downloadCount + 1)))
+        );
+      allow delete: if isAdmin() || (isApprovedBroadcaster() && existing().hostUid == request.auth.uid);
+    }
+
+    // 7. Scheduled programmes
+    match /fmSchedules/{scheduleId} {
+      allow get, list: if true;
+      allow create: if isApprovedBroadcaster() && isValidId(scheduleId)
+        && isValidFmSchedule(incoming(), scheduleId)
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(scheduleId)
+        && isValidFmSchedule(incoming(), scheduleId)
+        && incoming().scheduleId == existing().scheduleId
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (isAdmin() || (isApprovedBroadcaster() && existing().ownerUid == request.auth.uid));
+      allow delete: if isAdmin() || (isApprovedBroadcaster() && existing().ownerUid == request.auth.uid);
+    }
+
+    // 8. Station followers & notification preferences
+    match /fmFollowers/{followId} {
+      allow get: if isValidId(followId) && (
+        isAdmin() || (isSignedIn() && existing().followerUid == request.auth.uid)
+      );
+      allow list: if isAdmin() || isApprovedBroadcaster() || (isSignedIn() && resource.data.followerUid == request.auth.uid);
+      allow create: if isVerified() && isValidId(followId)
+        && isValidFmFollower(incoming())
+        && incoming().followerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(followId)
+        && isValidFmFollower(incoming())
+        && incoming().followerUid == existing().followerUid
+        && incoming().stationId == existing().stationId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (isOwner(existing().followerUid) || isAdmin());
+      allow delete: if isValidId(followId) && (
+        isAdmin() || (isSignedIn() && existing().followerUid == request.auth.uid)
+      );
+    }
+
+    // 9. Listener analytics sessions
+    match /fmListenerSessions/{sessionId} {
+      allow get: if isValidId(sessionId) && (
+        isAdmin() || (isSignedIn() && existing().listenerUid == request.auth.uid)
+      );
+      allow list: if isAdmin() || isApprovedBroadcaster() || (isSignedIn() && resource.data.listenerUid == request.auth.uid);
+      allow create: if isSignedIn() && isValidId(sessionId)
+        && incoming().keys().hasAll(['listenerUid', 'broadcastId', 'stationId', 'durationSeconds', 'joinedAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['listenerUid', 'broadcastId', 'stationId', 'durationSeconds', 'joinedAt', 'updatedAt'])
+        && incoming().listenerUid == request.auth.uid
+        && incoming().durationSeconds is int && incoming().durationSeconds >= 0 && incoming().durationSeconds <= 86400
+        && incoming().joinedAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn() && isValidId(sessionId)
+        && existing().listenerUid == request.auth.uid
+        && incoming().listenerUid == existing().listenerUid
+        && incoming().broadcastId == existing().broadcastId
+        && incoming().stationId == existing().stationId
+        && incoming().joinedAt == existing().joinedAt
+        && incoming().durationSeconds is int && incoming().durationSeconds >= existing().durationSeconds && incoming().durationSeconds <= 86400
+        && incoming().updatedAt == request.time;
+      allow delete: if isAdmin();
+    }
+
+    // 10. Targeted notifications
+    match /fmNotifications/{notifId} {
+      allow get: if isValidId(notifId) && (
+        isAdmin() || (isSignedIn() && existing().recipientUid == request.auth.uid)
+      );
+      allow list: if isAdmin() || (isSignedIn() && resource.data.recipientUid == request.auth.uid);
+      allow create: if isValidId(notifId)
+        && isValidFmNotification(incoming())
+        && incoming().senderUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && (
+          isAdmin() ||
+          (isApprovedBroadcaster() && incoming().type in ['live', 'recording', 'schedule'])
+        );
+      allow update: if isSignedIn() && isValidId(notifId)
+        && (isOwner(existing().recipientUid) || isAdmin())
+        && incoming().diff(existing()).affectedKeys().hasOnly(['read'])
+        && incoming().read is bool;
+      allow delete: if isSignedIn() && isValidId(notifId) && (
+        isOwner(existing().recipientUid) || isAdmin()
+      );
+    }
+
+    // 11. Abuse & moderation reports
+    match /fmReports/{reportId} {
+      allow get: if isValidId(reportId) && (
+        isAdmin() || (isSignedIn() && existing().reporterUid == request.auth.uid)
+      );
+      allow list: if isAdmin();
+      allow create: if isVerified() && isValidId(reportId)
+        && isValidFmReport(incoming())
+        && incoming().reporterUid == request.auth.uid
+        && incoming().status == 'pending'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(reportId)
+        && isValidFmReport(incoming())
+        && incoming().reporterUid == existing().reporterUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isAdmin();
+    }
+
+    // 12. Per-station storage usage ledger
+    match /fmStorageUsage/{stationId} {
+      allow get: if isValidId(stationId) && (
+        isAdmin() || (isSignedIn() && existing().ownerUid == request.auth.uid)
+      );
+      allow list: if isAdmin();
+      allow create: if isApprovedBroadcaster() && isValidId(stationId)
+        && incoming().keys().hasAll(['stationId', 'ownerUid', 'totalBytes', 'recordingsCount', 'updatedAt'])
+        && incoming().keys().hasOnly(['stationId', 'ownerUid', 'totalBytes', 'recordingsCount', 'updatedAt'])
+        && incoming().stationId == stationId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().totalBytes is int && incoming().totalBytes >= 0
+        && incoming().recordingsCount is int && incoming().recordingsCount >= 0
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(stationId)
+        && (isAdmin() || (isApprovedBroadcaster() && existing().ownerUid == request.auth.uid))
+        && incoming().stationId == existing().stationId
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().totalBytes is int && incoming().totalBytes >= 0
+        && incoming().recordingsCount is int && incoming().recordingsCount >= 0
+        && incoming().updatedAt == request.time;
+      allow delete: if isAdmin();
+    }
+
+    // 13. Global FM platform settings
+    match /fmSettings/{settingId} {
+      allow get, list: if true;
+      allow create, update: if isAdmin() && isValidId(settingId)
+        && isValidFmSettings(incoming())
+        && incoming().updatedAt == request.time;
+      allow delete: if isAdmin();
+    }
+
+    // ============================================================
+    // UMMAH CONNECT – FACEBOOK LIVE STREAMING STUDIO
+    // ============================================================
+
+    function isFbStreamingSuspended(uid) {
+      return exists(/databases/$(database)/documents/user_streaming_settings/$(uid)) &&
+        get(/databases/$(database)/documents/user_streaming_settings/$(uid)).data.suspended == true;
+    }
+
+    function isValidFacebookConnection(data) {
+      return data.keys().hasAll(['ownerUid', 'provider', 'accountName', 'status', 'updatedAt'])
+        && data.keys().hasOnly([
+          'ownerUid', 'provider', 'accountName', 'accountId', 'profilePhotoUrl',
+          'status', 'grantedScopes', 'connectedAt', 'expiresAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerUid)
+        && data.provider in ['meta_oauth', 'direct_rtmps', 'restream', 'castr', 'streamshark']
+        && data.accountName is string && data.accountName.size() >= 1 && data.accountName.size() <= 120
+        && isOptString(data, 'accountId', 128)
+        && isOptString(data, 'profilePhotoUrl', 500)
+        && data.status in ['connected', 'expired', 'revoked', 'disconnected', 'setup_required']
+        && isOptBoundedList(data, 'grantedScopes', 16)
+        && (!('connectedAt' in data) || data.connectedAt is timestamp)
+        && isOptString(data, 'expiresAt', 40)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidConnectedFacebookPage(data, pageId) {
+      return data.keys().hasAll(['pageId', 'ownerUid', 'connectionType', 'pageName', 'status', 'canBroadcast', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'pageId', 'ownerUid', 'connectionType', 'fbPageId', 'pageName', 'pageUsername',
+          'pageCategory', 'photoUrl', 'rtmpsHost', 'keyMask', 'status', 'canBroadcast',
+          'lastConnectedAt', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.pageId) && data.pageId == pageId
+        && isValidId(data.ownerUid)
+        && data.connectionType in ['meta_oauth', 'direct_rtmps', 'restream', 'castr', 'streamshark']
+        && isOptString(data, 'fbPageId', 128)
+        && data.pageName is string && data.pageName.size() >= 1 && data.pageName.size() <= 140
+        && isOptString(data, 'pageUsername', 80)
+        && isOptString(data, 'pageCategory', 80)
+        && isOptString(data, 'photoUrl', 500)
+        && isOptString(data, 'rtmpsHost', 200)
+        && isOptString(data, 'keyMask', 32)
+        && data.status in ['connected', 'expired', 'revoked', 'disconnected']
+        && data.canBroadcast is bool
+        && isOptString(data, 'lastConnectedAt', 40)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStreamingSession(data, sessionId) {
+      return data.keys().hasAll([
+          'sessionId', 'ownerUid', 'ownerName', 'title', 'category', 'privacy',
+          'orientation', 'quality', 'status', 'bitrateKbps', 'fps',
+          'durationSeconds', 'recordLocally', 'startedAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'sessionId', 'ownerUid', 'ownerName', 'title', 'description', 'category',
+          'privacy', 'orientation', 'quality', 'destinationPageIds', 'status',
+          'bitrateKbps', 'fps', 'durationSeconds', 'recordLocally',
+          'startedAt', 'endedAt', 'updatedAt'
+        ])
+        && isValidId(data.sessionId) && data.sessionId == sessionId
+        && isValidId(data.ownerUid)
+        && data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 120
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && isOptString(data, 'description', 1200)
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 80
+        && data.privacy in ['EVERYONE', 'ALL_FRIENDS', 'SELF', 'UNLISTED']
+        && data.orientation in ['landscape', 'portrait']
+        && data.quality in ['360p', '480p', '720p', '1080p']
+        && isOptBoundedList(data, 'destinationPageIds', 10)
+        && data.status in ['preparing', 'live', 'reconnecting', 'paused', 'ended', 'failed']
+        && data.bitrateKbps is int && data.bitrateKbps >= 0 && data.bitrateKbps <= 25000
+        && data.fps is int && data.fps >= 0 && data.fps <= 60
+        && data.durationSeconds is int && data.durationSeconds >= 0 && data.durationSeconds <= 86400
+        && data.recordLocally is bool
+        && data.startedAt is timestamp
+        && isOptString(data, 'endedAt', 40)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidBroadcastDestination(data, destinationId) {
+      return data.keys().hasAll(['destinationId', 'sessionId', 'ownerUid', 'pageId', 'pageName', 'method', 'status', 'updatedAt'])
+        && data.keys().hasOnly([
+          'destinationId', 'sessionId', 'ownerUid', 'pageId', 'pageName',
+          'method', 'status', 'fbVideoUrl', 'errorMessage', 'updatedAt'
+        ])
+        && isValidId(data.destinationId) && data.destinationId == destinationId
+        && isValidId(data.sessionId)
+        && isValidId(data.ownerUid)
+        && isValidId(data.pageId)
+        && data.pageName is string && data.pageName.size() >= 1 && data.pageName.size() <= 140
+        && data.method in ['meta_oauth', 'direct_rtmps', 'restream', 'castr', 'streamshark']
+        && data.status in ['pending', 'live', 'ended', 'failed']
+        && isOptString(data, 'fbVideoUrl', 500)
+        && isOptString(data, 'errorMessage', 400)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidBroadcastHistory(data, historyId) {
+      return data.keys().hasAll([
+          'historyId', 'ownerUid', 'sessionId', 'title', 'category',
+          'orientation', 'quality', 'durationSeconds', 'status', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'historyId', 'ownerUid', 'sessionId', 'pageNames', 'title', 'description',
+          'category', 'orientation', 'quality', 'durationSeconds', 'status',
+          'fbVideoUrl', 'recordingId', 'peakViewers', 'startedAtLabel', 'endedAtLabel', 'createdAt'
+        ])
+        && isValidId(data.historyId) && data.historyId == historyId
+        && isValidId(data.ownerUid)
+        && isValidId(data.sessionId)
+        && isOptBoundedList(data, 'pageNames', 10)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && isOptString(data, 'description', 1200)
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 80
+        && data.orientation in ['landscape', 'portrait']
+        && data.quality in ['360p', '480p', '720p', '1080p']
+        && data.durationSeconds is int && data.durationSeconds >= 0 && data.durationSeconds <= 86400
+        && data.status in ['completed', 'failed', 'ended_early']
+        && isOptString(data, 'fbVideoUrl', 500)
+        && isOptString(data, 'recordingId', 128)
+        && (!('peakViewers' in data) || (data.peakViewers is int && data.peakViewers >= 0 && data.peakViewers <= 10000000))
+        && isOptString(data, 'startedAtLabel', 40)
+        && isOptString(data, 'endedAtLabel', 40)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidBroadcastRecording(data, recordingId) {
+      return data.keys().hasAll([
+          'recordingId', 'ownerUid', 'sessionId', 'title', 'durationSeconds',
+          'fileSizeBytes', 'mimeType', 'storageLocation', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'recordingId', 'ownerUid', 'sessionId', 'title', 'pageName',
+          'durationSeconds', 'fileSizeBytes', 'mimeType', 'storageLocation',
+          'storageUrl', 'createdAt'
+        ])
+        && isValidId(data.recordingId) && data.recordingId == recordingId
+        && isValidId(data.ownerUid)
+        && isValidId(data.sessionId)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && isOptString(data, 'pageName', 140)
+        && data.durationSeconds is int && data.durationSeconds >= 0 && data.durationSeconds <= 86400
+        && data.fileSizeBytes is int && data.fileSizeBytes >= 0 && data.fileSizeBytes <= 10737418240
+        && data.mimeType is string && data.mimeType.size() >= 3 && data.mimeType.size() <= 80
+        && data.storageLocation in ['local_indexeddb', 'firebase_storage']
+        && isOptString(data, 'storageUrl', 1000)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidBroadcastAnalytics(data, analyticsId) {
+      return data.keys().hasAll([
+          'analyticsId', 'ownerUid', 'sessionId', 'avgBitrateKbps', 'avgFps',
+          'droppedFrames', 'reconnectCount', 'peakViewers', 'totalComments',
+          'totalReactions', 'bytesSent', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'analyticsId', 'ownerUid', 'sessionId', 'avgBitrateKbps', 'avgFps',
+          'droppedFrames', 'reconnectCount', 'peakViewers', 'totalComments',
+          'totalReactions', 'bytesSent', 'updatedAt'
+        ])
+        && isValidId(data.analyticsId) && data.analyticsId == analyticsId
+        && isValidId(data.ownerUid)
+        && isValidId(data.sessionId)
+        && data.avgBitrateKbps is int && data.avgBitrateKbps >= 0 && data.avgBitrateKbps <= 25000
+        && data.avgFps is int && data.avgFps >= 0 && data.avgFps <= 60
+        && data.droppedFrames is int && data.droppedFrames >= 0 && data.droppedFrames <= 10000000
+        && data.reconnectCount is int && data.reconnectCount >= 0 && data.reconnectCount <= 10000
+        && data.peakViewers is int && data.peakViewers >= 0 && data.peakViewers <= 10000000
+        && data.totalComments is int && data.totalComments >= 0 && data.totalComments <= 10000000
+        && data.totalReactions is int && data.totalReactions >= 0 && data.totalReactions <= 10000000
+        && data.bytesSent is int && data.bytesSent >= 0 && data.bytesSent <= 107374182400
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStreamingProviderAccount(data, providerId) {
+      return data.keys().hasAll([
+          'providerId', 'providerName', 'enabled', 'mode', 'maxQuality',
+          'maxDurationMinutes', 'maxPagesPerUser', 'requiresAppReview',
+          'requiresPaidPlan', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'providerId', 'providerName', 'enabled', 'mode', 'maxQuality',
+          'maxDurationMinutes', 'maxPagesPerUser', 'requiresAppReview',
+          'requiresPaidPlan', 'notes', 'updatedAt'
+        ])
+        && isValidId(data.providerId) && data.providerId == providerId && data.providerId.size() <= 64
+        && data.providerName is string && data.providerName.size() >= 1 && data.providerName.size() <= 100
+        && data.enabled is bool
+        && data.mode in ['direct_rtmps', 'meta_oauth', 'restream', 'castr', 'streamshark']
+        && data.maxQuality in ['480p', '720p', '1080p']
+        && data.maxDurationMinutes is int && data.maxDurationMinutes >= 5 && data.maxDurationMinutes <= 720
+        && data.maxPagesPerUser is int && data.maxPagesPerUser >= 1 && data.maxPagesPerUser <= 20
+        && data.requiresAppReview is bool
+        && data.requiresPaidPlan is bool
+        && isOptString(data, 'notes', 800)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserStreamingSettings(data, ownerUid) {
+      return data.keys().hasAll([
+          'ownerUid', 'defaultOrientation', 'defaultQuality', 'autoAdaptiveBitrate',
+          'recordLocallyByDefault', 'countdownSeconds', 'suspended', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerUid', 'defaultOrientation', 'defaultQuality', 'autoAdaptiveBitrate',
+          'recordLocallyByDefault', 'countdownSeconds', 'lowerThirdName',
+          'lowerThirdOrg', 'watermarkText', 'suspended', 'updatedAt'
+        ])
+        && isValidId(data.ownerUid) && data.ownerUid == ownerUid
+        && data.defaultOrientation in ['landscape', 'portrait']
+        && data.defaultQuality in ['360p', '480p', '720p', '1080p']
+        && data.autoAdaptiveBitrate is bool
+        && data.recordLocallyByDefault is bool
+        && data.countdownSeconds is int && data.countdownSeconds >= 0 && data.countdownSeconds <= 15
+        && isOptString(data, 'lowerThirdName', 100)
+        && isOptString(data, 'lowerThirdOrg', 100)
+        && isOptString(data, 'watermarkText', 60)
+        && data.suspended is bool
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAdminAuditLog(data) {
+      return data.keys().hasAll(['actorUid', 'action', 'targetType', 'targetId', 'createdAt'])
+        && data.keys().hasOnly(['actorUid', 'action', 'targetType', 'targetId', 'details', 'createdAt'])
+        && isValidId(data.actorUid) && data.actorUid == request.auth.uid
+        && data.action is string && data.action.size() >= 1 && data.action.size() <= 120
+        && data.targetType in ['user', 'page', 'session', 'provider', 'settings']
+        && isValidId(data.targetId)
+        && isOptString(data, 'details', 800)
+        && data.createdAt is timestamp;
+    }
+
+    // FB Live 1. facebook_connections
+    match /facebook_connections/{connectionId} {
+      allow get: if isValidId(connectionId) && (
+        isAdmin() || (isSignedIn() && existing().ownerUid == request.auth.uid)
+      );
+      allow list: if isAdmin() || (isSignedIn() && resource.data.ownerUid == request.auth.uid);
+      allow create: if isVerified() && isValidId(connectionId)
+        && isValidFacebookConnection(incoming())
+        && incoming().ownerUid == request.auth.uid
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(connectionId)
+        && isValidFacebookConnection(incoming())
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (isOwner(existing().ownerUid) && incoming().diff(existing()).affectedKeys().hasOnly([
+            'provider', 'accountName', 'accountId', 'profilePhotoUrl', 'status',
+            'grantedScopes', 'connectedAt', 'expiresAt', 'updatedAt'
+          ]))
+        );
+      allow delete: if isValidId(connectionId) && (
+        isAdmin() || (isSignedIn() && existing().ownerUid == request.auth.uid)
+      );
+    }
+
+    // FB Live 2. connected_facebook_pages (masked previews only; keys stay encrypted server-side)
+    match /connected_facebook_pages/{pageId} {
+      allow get: if isValidId(pageId) && (
+        isAdmin() || (isSignedIn() && existing().ownerUid == request.auth.uid)
+      );
+      allow list: if isAdmin() || (isSignedIn() && resource.data.ownerUid == request.auth.uid);
+      allow create: if isVerified() && isValidId(pageId)
+        && isValidConnectedFacebookPage(incoming(), pageId)
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(pageId)
+        && isValidConnectedFacebookPage(incoming(), pageId)
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().pageId == existing().pageId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (isOwner(existing().ownerUid) && incoming().diff(existing()).affectedKeys().hasOnly([
+            'pageName', 'pageUsername', 'pageCategory', 'photoUrl', 'rtmpsHost',
+            'keyMask', 'status', 'canBroadcast', 'lastConnectedAt', 'updatedAt'
+          ]))
+        );
+      allow delete: if isValidId(pageId) && (
+        isAdmin() || (isSignedIn() && existing().ownerUid == request.auth.uid)
+      );
+    }
+
+    // FB Live 3. streaming_sessions (terminal state lock on ended/failed)
+    match /streaming_sessions/{sessionId} {
+      allow get: if isValidId(sessionId) && (
+        isAdmin() || (isSignedIn() && existing().ownerUid == request.auth.uid)
+      );
+      allow list: if isAdmin() || (isSignedIn() && resource.data.ownerUid == request.auth.uid);
+      allow create: if isVerified() && isValidId(sessionId)
+        && isValidStreamingSession(incoming(), sessionId)
+        && incoming().ownerUid == request.auth.uid
+        && !isFbStreamingSuspended(request.auth.uid)
+        && incoming().status in ['preparing', 'live']
+        && incoming().startedAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(sessionId)
+        && isValidStreamingSession(incoming(), sessionId)
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().sessionId == existing().sessionId
+        && incoming().startedAt == existing().startedAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (isOwner(existing().ownerUid)
+            && !(existing().status in ['ended', 'failed'])
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'bitrateKbps', 'fps', 'durationSeconds', 'endedAt',
+              'title', 'description', 'updatedAt'
+            ]))
+        );
+      allow delete: if isValidId(sessionId) && isAdmin();
+    }
+
+    // FB Live 4. broadcast_destinations (terminal state lock on ended/failed)
+    match /broadcast_destinations/{destinationId} {
+      allow get: if isValidId(destinationId) && (
+        isAdmin() || (isSignedIn() && existing().ownerUid == request.auth.uid)
+      );
+      allow list: if isAdmin() || (isSignedIn() && resource.data.ownerUid == request.auth.uid);
+      allow create: if isVerified() && isValidId(destinationId)
+        && isValidBroadcastDestination(incoming(), destinationId)
+        && incoming().ownerUid == request.auth.uid
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/streaming_sessions/$(incoming().sessionId));
+      allow update: if isVerified() && isValidId(destinationId)
+        && isValidBroadcastDestination(incoming(), destinationId)
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().sessionId == existing().sessionId
+        && incoming().pageId == existing().pageId
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (isOwner(existing().ownerUid)
+            && !(existing().status in ['ended', 'failed'])
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'fbVideoUrl', 'errorMessage', 'updatedAt']))
+        );
+      allow delete: if isValidId(destinationId) && isAdmin();
+    }
+
+    // FB Live 5. broadcast_history
+    match /broadcast_history/{historyId} {
+      allow get: if isValidId(historyId) && (
+        isAdmin() || (isSignedIn() && existing().ownerUid == request.auth.uid)
+      );
+      allow list: if isAdmin() || (isSignedIn() && resource.data.ownerUid == request.auth.uid);
+      allow create: if isVerified() && isValidId(historyId)
+        && isValidBroadcastHistory(incoming(), historyId)
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if isAdmin() && isValidId(historyId)
+        && isValidBroadcastHistory(incoming(), historyId)
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt;
+      allow delete: if isValidId(historyId) && (
+        isAdmin() || (isSignedIn() && existing().ownerUid == request.auth.uid)
+      );
+    }
+
+    // FB Live 6. broadcast_recordings
+    match /broadcast_recordings/{recordingId} {
+      allow get: if isValidId(recordingId) && (
+        isAdmin() || (isSignedIn() && existing().ownerUid == request.auth.uid)
+      );
+      allow list: if isAdmin() || (isSignedIn() && resource.data.ownerUid == request.auth.uid);
+      allow create: if isVerified() && isValidId(recordingId)
+        && isValidBroadcastRecording(incoming(), recordingId)
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if isVerified() && isValidId(recordingId)
+        && isValidBroadcastRecording(incoming(), recordingId)
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && (
+          isAdmin() ||
+          (isOwner(existing().ownerUid) && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'storageLocation', 'storageUrl']))
+        );
+      allow delete: if isValidId(recordingId) && (
+        isAdmin() || (isSignedIn() && existing().ownerUid == request.auth.uid)
+      );
+    }
+
+    // FB Live 7. broadcast_analytics
+    match /broadcast_analytics/{analyticsId} {
+      allow get: if isValidId(analyticsId) && (
+        isAdmin() || (isSignedIn() && existing().ownerUid == request.auth.uid)
+      );
+      allow list: if isAdmin() || (isSignedIn() && resource.data.ownerUid == request.auth.uid);
+      allow create: if isVerified() && isValidId(analyticsId)
+        && isValidBroadcastAnalytics(incoming(), analyticsId)
+        && incoming().ownerUid == request.auth.uid
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(analyticsId)
+        && isValidBroadcastAnalytics(incoming(), analyticsId)
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().sessionId == existing().sessionId
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (isOwner(existing().ownerUid) && incoming().diff(existing()).affectedKeys().hasOnly([
+            'avgBitrateKbps', 'avgFps', 'droppedFrames', 'reconnectCount',
+            'peakViewers', 'totalComments', 'totalReactions', 'bytesSent', 'updatedAt'
+          ]))
+        );
+      allow delete: if isValidId(analyticsId) && isAdmin();
+    }
+
+    // FB Live 8. streaming_provider_accounts (admin-managed configuration, no secrets)
+    match /streaming_provider_accounts/{providerId} {
+      allow get: if isValidId(providerId) && isSignedIn();
+      allow list: if isSignedIn() && resource.data.mode in ['direct_rtmps', 'meta_oauth', 'restream', 'castr', 'streamshark'];
+      allow create, update: if isAdmin() && isValidId(providerId)
+        && isValidStreamingProviderAccount(incoming(), providerId)
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(providerId) && isAdmin();
+    }
+
+    // FB Live 9. user_streaming_settings (users cannot modify `suspended`)
+    match /user_streaming_settings/{ownerUid} {
+      allow get: if isValidId(ownerUid) && (isOwner(ownerUid) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isVerified() && isValidId(ownerUid) && isOwner(ownerUid)
+        && isValidUserStreamingSettings(incoming(), ownerUid)
+        && incoming().suspended == false
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(ownerUid)
+        && isValidUserStreamingSettings(incoming(), ownerUid)
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (isOwner(ownerUid)
+            && incoming().suspended == existing().suspended
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'defaultOrientation', 'defaultQuality', 'autoAdaptiveBitrate',
+              'recordLocallyByDefault', 'countdownSeconds', 'lowerThirdName',
+              'lowerThirdOrg', 'watermarkText', 'updatedAt'
+            ]))
+        );
+      allow delete: if isValidId(ownerUid) && isAdmin();
+    }
+
+    // FB Live 10. admin_audit_logs (immutable, admin-only)
+    match /admin_audit_logs/{logId} {
+      allow get: if isValidId(logId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(logId)
+        && isValidAdminAuditLog(incoming())
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // FB Live 11. public_fb_channels (non-secret public TV channel directory; persists across restarts)
+    function isValidPublicFbChannel(data, channelId) {
+      return data.keys().hasAll([
+          'channelId', 'ownerUid', 'pageName', 'pageCategory',
+          'livePageUrl', 'connectionType', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'channelId', 'ownerUid', 'pageName', 'pageCategory',
+          'photoUrl', 'livePageUrl', 'activeVideoUrl', 'connectionType', 'updatedAt'
+        ])
+        && isValidId(data.channelId) && data.channelId == channelId
+        && isValidId(data.ownerUid)
+        && data.pageName is string && data.pageName.size() >= 1 && data.pageName.size() <= 140
+        && data.pageCategory is string && data.pageCategory.size() >= 1 && data.pageCategory.size() <= 80
+        && isOptString(data, 'photoUrl', 500)
+        && isOptString(data, 'activeVideoUrl', 500)
+        && (!('activeVideoUrl' in data) || data.activeVideoUrl == '' || data.activeVideoUrl.matches('^https://(www\\.|m\\.|web\\.)?(facebook\\.com|fb\\.watch)/.*'))
+        && data.livePageUrl is string && data.livePageUrl.size() >= 12 && data.livePageUrl.size() <= 500
+        && data.livePageUrl.matches('^https://(www\\.|m\\.|web\\.)?(facebook\\.com|fb\\.watch)/.*')
+        && data.connectionType in ['meta_oauth', 'direct_rtmps', 'restream', 'castr', 'streamshark']
+        && data.updatedAt is timestamp;
+    }
+
+    match /public_fb_channels/{channelId} {
+      allow get, list: if true;
+      allow create: if isVerified() && isValidId(channelId)
+        && isValidPublicFbChannel(incoming(), channelId)
+        && incoming().ownerUid == request.auth.uid
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(channelId)
+        && isValidPublicFbChannel(incoming(), channelId)
+        && incoming().channelId == existing().channelId
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().updatedAt == request.time
+        && (isOwner(existing().ownerUid) || isAdmin());
+      allow delete: if isValidId(channelId) && (
+        isAdmin() || (isSignedIn() && existing().ownerUid == request.auth.uid)
+      );
+    }
+
+    // ==================== UMMAH CONNECT AUDIO PLAYER ====================
+    function isValidAudioPlaylist(data) {
+      return data.keys().hasAll(['name', 'tracksJson', 'trackCount', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['name', 'description', 'tracksJson', 'trackCount', 'createdAt', 'updatedAt'])
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && isOptString(data, 'description', 300)
+        && data.tracksJson is string && data.tracksJson.size() >= 2 && data.tracksJson.size() <= 120000
+        && data.trackCount is int && data.trackCount >= 0 && data.trackCount <= 200
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAudioCatalogTrack(data, trackId) {
+      return data.keys().hasAll(['trackId', 'title', 'speaker', 'country', 'category', 'audioUrl', 'allowDownload', 'published', 'updatedAt'])
+        && data.keys().hasOnly([
+          'trackId', 'title', 'arabicTitle', 'speaker', 'speakerArabic', 'country',
+          'category', 'audioUrl', 'coverUrl', 'speakerPhotoUrl', 'description',
+          'durationSeconds', 'surahNumber', 'allowDownload', 'published', 'updatedAt'
+        ])
+        && isValidId(data.trackId) && data.trackId == trackId
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 180
+        && isOptString(data, 'arabicTitle', 180)
+        && data.speaker is string && data.speaker.size() >= 1 && data.speaker.size() <= 140
+        && isOptString(data, 'speakerArabic', 140)
+        && data.country is string && data.country.size() >= 1 && data.country.size() <= 80
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 60
+        && data.audioUrl is string && data.audioUrl.size() >= 8 && data.audioUrl.size() <= 1000
+        && data.audioUrl.matches('^https://.*')
+        && isOptString(data, 'coverUrl', 1000)
+        && isOptString(data, 'speakerPhotoUrl', 1000)
+        && isOptString(data, 'description', 1000)
+        && (!('durationSeconds' in data) || (data.durationSeconds is int && data.durationSeconds >= 0 && data.durationSeconds <= 86400))
+        && (!('surahNumber' in data) || (data.surahNumber is int && data.surahNumber >= 1 && data.surahNumber <= 114))
+        && data.allowDownload is bool
+        && data.published is bool
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAudioReciter(data, reciterId) {
+      return data.keys().hasAll(['reciterId', 'name', 'country', 'initials', 'verified', 'updatedAt'])
+        && data.keys().hasOnly(['reciterId', 'name', 'arabicName', 'style', 'country', 'initials', 'photoUrl', 'baseUrl', 'verified', 'updatedAt'])
+        && isValidId(data.reciterId) && data.reciterId == reciterId
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 140
+        && isOptString(data, 'arabicName', 140)
+        && isOptString(data, 'style', 80)
+        && data.country is string && data.country.size() >= 1 && data.country.size() <= 80
+        && data.initials is string && data.initials.size() >= 1 && data.initials.size() <= 4
+        && isOptString(data, 'photoUrl', 1000)
+        && isOptString(data, 'baseUrl', 500)
+        && data.verified is bool
+        && data.updatedAt is timestamp;
+    }
+
+    match /users/{userId}/audioPlaylists/{playlistId} {
+      allow get: if isValidId(userId) && isValidId(playlistId) && (isOwner(userId) || isAdmin());
+      allow list: if isOwner(userId) || isAdmin();
+      allow create: if isVerified() && isValidId(userId) && isValidId(playlistId) && isOwner(userId)
+        && isValidAudioPlaylist(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(userId) && isValidId(playlistId)
+        && isValidAudioPlaylist(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'tracksJson', 'trackCount', 'updatedAt']))
+        );
+      allow delete: if isValidId(userId) && isValidId(playlistId) && (isOwner(userId) || isAdmin());
+    }
+
+    match /audioCatalog/{trackId} {
+      allow get: if isValidId(trackId) && (resource.data.published == true || isAdmin());
+      allow list: if resource.data.published == true || isAdmin();
+      allow create, update: if isAdmin() && isValidId(trackId)
+        && isValidAudioCatalogTrack(incoming(), trackId)
+        && incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(trackId);
+    }
+
+    match /audioReciters/{reciterId} {
+      allow get: if isValidId(reciterId);
+      allow list: if resource.data.verified in [true, false];
+      allow create, update: if isAdmin() && isValidId(reciterId)
+        && isValidAudioReciter(incoming(), reciterId)
+        && incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(reciterId);
+    }
+  }
+}

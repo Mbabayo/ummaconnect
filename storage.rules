@@ -1,0 +1,65 @@
+rules_version = '2';
+
+// Firebase Storage Security Rules for UMMAH CONNECT LIVE FM
+// Project: gen-lang-client-0048012702
+// Bucket: gen-lang-client-0048012702.firebasestorage.app
+//
+// Paste into Firebase Console -> Storage -> Rules -> Publish,
+// or deploy via Firebase CLI: firebase deploy --only storage
+
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isVerified() &&
+        request.auth.token.email in ['abuahmadpos@gmail.com', 'mbabayos@gmail.com'];
+    }
+
+    function isAudioFile() {
+      return request.resource.contentType.matches('audio/.*') ||
+        request.resource.contentType == 'application/octet-stream';
+    }
+
+    function isUnderMaxSize() {
+      // 250 MB maximum per archived live broadcast recording
+      return request.resource.size > 0 && request.resource.size <= 250 * 1024 * 1024;
+    }
+
+    // Archived Live FM recordings uploaded by verified broadcasters
+    match /fm-recordings/{stationId}/{fileName} {
+      // Public/approved read: private recordings remain restricted to owner/admin
+      allow read: if (
+        resource.metadata.permission in ['public_download', 'public_stream'] ||
+        (resource.metadata.permission == 'approved_only' && isVerified()) ||
+        (isSignedIn() && resource.metadata.hostUid == request.auth.uid) ||
+        isAdmin()
+      );
+
+      // Only verified broadcasters uploading their own audio file (or admins)
+      allow create, update: if isVerified()
+        && isAudioFile()
+        && isUnderMaxSize()
+        && (
+          isAdmin() ||
+          (request.resource.metadata.hostUid == request.auth.uid &&
+            request.resource.metadata.permission in ['public_download', 'public_stream', 'approved_only', 'private'])
+        );
+
+      // Only the recording owner or a Super Admin can delete
+      allow delete: if isAdmin() || (isSignedIn() && resource.metadata.hostUid == request.auth.uid);
+    }
+
+    // Default deny everything else
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

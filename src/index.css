@@ -1,0 +1,255 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --qt-navy: #0A1D47;
+  --qt-navy-deep: #06122E;
+  --qt-blue: #1D4ED8;
+  --qt-emerald: #16A34A;
+  --qt-emerald-dark: #15803D;
+  --qt-gold: #F5B82E;
+  --qt-gold-hover: #E0A31C;
+  --qt-canvas: #F4F7FB;
+  --qt-surface: #FFFFFF;
+  --qt-border: #E2E8F0;
+}
+
+.dark {
+  --qt-canvas: #0B1120;
+  --qt-surface: #111C34;
+  --qt-border: #1E2D4D;
+}
+
+@layer base {
+  html,
+  body {
+    font-family: 'Plus Jakarta Sans', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+    overflow-x: hidden;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  h1,
+  h2,
+  h3 {
+    text-wrap: balance;
+  }
+
+  button,
+  a,
+  select,
+  input,
+  textarea {
+    outline-color: #1D4ED8;
+  }
+}
+
+.font-mono-num {
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.qt-navy-gradient {
+  background: linear-gradient(135deg, #06122E 0%, #0A1D47 55%, #123175 100%);
+}
+
+.qt-promo-gradient {
+  background: linear-gradient(120deg, #061A4A 0%, #0B2C78 58%, #0E3D9E 100%);
+}
+
+.qt-referral-gradient {
+  background: linear-gradient(110deg, #0F6E32 0%, #16A34A 65%, #14833D 100%);
+}
+
+.qt-no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.qt-no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+@keyframes qtFadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.qt-animate-in {
+  animation: qtFadeIn 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@media print {
+  .no-print {
+    display: none !important;
+  }
+  body {
+    background: #ffffff !important;
+    color: #0f172a !important;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* ==================== UMMAH CONNECT SEMANTIC UTILITIES ==================== */
+:root {
+  --uc-primary: #0B5D3B;
+  --uc-primary-dark: #063B25;
+  --uc-accent: #C99A2E;
+  --uc-accent-soft: #FDF6E3;
+  --uc-canvas: #F6F4EC;
+  --uc-surface: #FFFFFF;
+  --uc-surface-alt: #EEF3EE;
+  --uc-text: #14241B;
+  --uc-text-muted: #4C6255;
+  --uc-border: #DFE5DC;
+}
+
+.font-arabic {
+  font-family: 'Amiri', 'Scheherazade New', 'Traditional Arabic', serif;
+}
+
+.uc-bg-canvas {
+  background-color: var(--uc-canvas);
+  color: var(--uc-text);
+}
+
+.uc-surface {
+  background-color: var(--uc-surface);
+  color: var(--uc-text);
+}
+
+.uc-surface-alt {
+  background-color: var(--uc-surface-alt);
+  color: var(--uc-text);
+}
+
+.uc-border {
+  border-color: var(--uc-border);
+}
+
+.uc-text-muted {
+  color: var(--uc-text-muted);
+}
+
+.uc-gold-text {
+  color: var(--uc-accent);
+}
+
+.uc-btn-primary {
+  background-color: var(--uc-primary);
+  color: #ffffff;
+}
+
+.uc-btn-primary:hover {
+  background-color: var(--uc-primary-dark);
+}
+
+.uc-hero-grad {
+  background: linear-gradient(135deg, #061428 0%, #0A2242 52%, #073B2C 100%);
+}
+
+.islamic-tile-pattern {
+  background-image:
+    radial-gradient(circle at 20% 20%, rgba(250, 204, 21, 0.08) 0, transparent 45%),
+    radial-gradient(circle at 80% 30%, rgba(16, 185, 129, 0.12) 0, transparent 50%),
+    linear-gradient(135deg, rgba(255, 255, 255, 0.03) 25%, transparent 25%),
+    linear-gradient(225deg, rgba(255, 255, 255, 0.03) 25%, transparent 25%);
+  background-size: 100% 100%, 100% 100%, 36px 36px, 36px 36px;
+}
+
+/* ==================== PROFESSIONAL AUDIO PLAYER THEME ==================== */
+.uc-audio-navy-shell {
+  background: radial-gradient(circle at 18% 12%, rgba(14, 159, 88, 0.16) 0%, transparent 42%),
+              radial-gradient(circle at 86% 18%, rgba(250, 204, 21, 0.10) 0%, transparent 38%),
+              linear-gradient(180deg, #071933 0%, #051226 55%, #040E1F 100%);
+  color: #F8FAFC;
+}
+
+.uc-audio-card {
+  background: linear-gradient(180deg, rgba(16, 38, 69, 0.88) 0%, rgba(8, 23, 46, 0.94) 100%);
+  border: 1px solid rgba(148, 163, 184, 0.18);
+}
+
+.uc-audio-play-glow {
+  background: radial-gradient(circle at 30% 25%, #34D399 0%, #10B981 42%, #059669 100%);
+  box-shadow: 0 0 0 3px rgba(52, 211, 153, 0.32), 0 10px 28px rgba(16, 185, 129, 0.48);
+}
+
+.uc-audio-play-glow:hover {
+  filter: brightness(1.06);
+}
+
+.uc-audio-progress {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+.uc-audio-progress::-webkit-slider-runnable-track {
+  height: 7px;
+  border-radius: 9999px;
+}
+
+.uc-audio-progress::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 9999px;
+  background: #ffffff;
+  border: 3px solid #22C55E;
+  box-shadow: 0 0 10px rgba(34, 197, 94, 0.6);
+  margin-top: -5.5px;
+}
+
+.uc-audio-progress::-moz-range-thumb {
+  width: 18px;
+  height: 18px;
+  border-radius: 9999px;
+  background: #ffffff;
+  border: 3px solid #22C55E;
+  box-shadow: 0 0 10px rgba(34, 197, 94, 0.6);
+}
+
+@keyframes ucSpinSlow {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.uc-spin-slow {
+  animation: ucSpinSlow 24s linear infinite;
+}
+
+.uc-spin-paused {
+  animation-play-state: paused;
+}
+
+@keyframes ucEqBounce {
+  0%, 100% {
+    transform: scaleY(0.3);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+.uc-eq-bar {
+  transform-origin: bottom;
+  animation: ucEqBounce 950ms ease-in-out infinite;
+}
+

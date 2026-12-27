@@ -1,0 +1,67 @@
+{
+  "entities": {
+    "AudioPlaylist": {
+      "title": "AudioPlaylist",
+      "description": "User-owned personal audio playlist synchronized across devices.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 300 },
+        "tracksJson": { "type": "string", "maxLength": 120000 },
+        "trackCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "tracksJson", "trackCount", "createdAt", "updatedAt"]
+    },
+    "AudioCatalogTrack": {
+      "title": "AudioCatalogTrack",
+      "description": "Admin-managed Islamic audio track metadata published to UMMAH CONNECT.",
+      "type": "object",
+      "properties": {
+        "trackId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "maxLength": 180 },
+        "arabicTitle": { "type": "string", "maxLength": 180 },
+        "speaker": { "type": "string", "maxLength": 140 },
+        "speakerArabic": { "type": "string", "maxLength": 140 },
+        "country": { "type": "string", "maxLength": 80 },
+        "category": { "type": "string", "maxLength": 60 },
+        "audioUrl": { "type": "string", "maxLength": 1000 },
+        "coverUrl": { "type": "string", "maxLength": 1000 },
+        "speakerPhotoUrl": { "type": "string", "maxLength": 1000 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "durationSeconds": { "type": "integer" },
+        "surahNumber": { "type": "integer" },
+        "allowDownload": { "type": "boolean" },
+        "published": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["trackId", "title", "speaker", "country", "category", "audioUrl", "allowDownload", "published", "updatedAt"]
+    },
+    "AudioReciter": {
+      "title": "AudioReciter",
+      "description": "Admin-managed reciter or speaker profile for UMMAH CONNECT Audio.",
+      "type": "object",
+      "properties": {
+        "reciterId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "maxLength": 140 },
+        "arabicName": { "type": "string", "maxLength": 140 },
+        "style": { "type": "string", "maxLength": 80 },
+        "country": { "type": "string", "maxLength": 80 },
+        "initials": { "type": "string", "maxLength": 4 },
+        "photoUrl": { "type": "string", "maxLength": 1000 },
+        "baseUrl": { "type": "string", "maxLength": 500 },
+        "verified": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["reciterId", "name", "country", "initials", "verified", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/test/connection": { "schema": "object", "description": "Startup Firestore connectivity probe." },
+    "/admins/{adminId}": { "schema": "object", "description": "Privileged admin membership markers." },
+    "/users/{userId}/audioPlaylists/{playlistId}": { "schema": { "$ref": "#/entities/AudioPlaylist" }, "description": "User-owned synchronized audio playlists." },
+    "/audioCatalog/{trackId}": { "schema": { "$ref": "#/entities/AudioCatalogTrack" }, "description": "Admin-managed public audio catalog." },
+    "/audioReciters/{reciterId}": { "schema": { "$ref": "#/entities/AudioReciter" }, "description": "Admin-managed reciter profiles." }
+  }
+}

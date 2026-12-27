@@ -1,0 +1,6 @@
+{
+  "name": "UMMAH CONNECT",
+  "description": "Islamic learning and community platform featuring the Holy Qur'an, audio recitations, Hifz, prayer times, live teachers, Live FM broadcasts, and digital learning wallet.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
